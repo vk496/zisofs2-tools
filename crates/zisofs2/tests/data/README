@@ -1,0 +1,3 @@
+Example files of zisofs2_format.txt, section EXAMPLES. They were not made by
+this crate: A and B by Python zlib, C by libzstd through python-zstandard,
+D by the program lzip 1.24.1. See the tests in ../files.rs for their content.

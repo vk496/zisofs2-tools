@@ -1,56 +1,97 @@
 
                         Description of the zisofs2 Format
-                              Revision 2.0-dev
+                            Revision 2.1-draft1
 
-                           as of zisofs2-tools by
-                   Valentín KIVACHUK BURDÁ and Thomas SCHMITT
+                 by Valentín KIVACHUK BURDÁ and Thomas SCHMITT
 
-                                1 Oct 2020
+                                10 Dec 2026
 
 
-The zisofs2 format was invented by Valentín KIVACHUK BURDÁ and 
+                             Status of this text
+
+This is a DRAFT for discussion. It is not yet agreed between the copyright
+holders and no program implements it as a whole.
+It was prepared with the help of an AI system (Claude) from an examination
+of libisofs 1.5.6 and 1.5.8, of Linux fs/isofs and of test images made by
+xorriso 1.5.6. It is a proposal in the sense of file README_AI of libisofs.
+
+It replaces "Revision 2.0-dev" of 1 Oct 2020. Section **CHANGES** lists what
+is a correction of the old text and what is new.
+Every zisofs2 file which libisofs 1.5.4 to 1.5.8 compresses by itself is
+valid under this revision. No field of the format tells the revision of
+this text.
+
+
+                                 Overview
+
+The zisofs2 format was invented by Valentín KIVACHUK BURDÁ and
 Thomas SCHMITT (as extension of zisofs by H. Peter Anvin). It compresses
 data file content, marks it by a header and provides a pointer array for
 coarse random access. Within a RRIP enhanced ISO 9660 image the format
 is additionally marked by a System Use entry with signature "ZF" or "Z2".
-
-The uncompressed size of a single zisofs2 compressed file is restricted
-to 2^64 - 1 bytes. Larger files shall not be compressed.
 
 The format of version 1 of zisofs is supported by this specification.
 Using it for files with uncompressed size smaller than 4 GiB is friendly
 towards software which does not know about zisofs2.
 See section **LEGACY** for a summary of version 1 of zisofs.
 
+The reference writer is libisofs, beginning with version 1.5.4.
+The program zisofs2 of zisofs2-tools implements this revision as writer
+and as reader with all tests of section Requirements to Readers. Its
+predecessor mkzftree2 was a proof of concept and is not a reference.
+
+
+                                  Wording
+
+The words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY are used as defined
+in RFC 2119.
+
+A "writer" is a program which produces zisofs2 files or records them in an
+ISO 9660 filesystem. A "reader" is a program which delivers the original
+content of such files.
+
+The "original file" is the uncompressed content. The "zisofs2 file" is its
+compressed representation as described here. Its length in bytes is called
+L. Inside an ISO 9660 filesystem L is the sum of the data lengths of all
+File Sections of the file.
+
+Statements marked "(Note)" and the sections **COMPATIBILITY** and
+**EXAMPLES** are informative. They are not requirements.
 
 
                                 Data Types
 
-ISO 9660:7.3.1 - little endian 4-byte words
 ISO 9660:7.1.1 - unsigned single bytes
-ISO 9660:7.3.3 - 8-bytes value, first in little endian, then big endian.
+ISO 9660:7.3.1 - little endian 4-byte words
+ISO 9660:7.3.3 - 4-byte word in both byte orders, first little endian,
+                 then big endian. So 8 bytes in total.
+#uint32        - 4-bytes unsigned value in little endian
 #uint64        - 8-bytes unsigned value in little endian
 
-                                Supported compressors
+Fields of these types are not necessarily aligned to a multiple of their
+size. This applies to the file and to the System Use entry.
 
-The file header has this layout:
-    @alg_id       @alg_char                Description
-     1            'PZ' (50)(5A)            Zlib
-     2            'XZ' (78)(7A)            XZ
-     3            'L4' (6C)(34)            LZ4
-     4            'ZD' (7A)(64)            Zstandard
-     5            'B2' (62)(32)            Bzip2
 
-@alg_id is a 7.1.1 value. @alg_char is 2 ASCII characters stored as 2 bytes
-Values of @alg_id = 0 and @alg_char = 'pz'(70)(7A) are reserved and 
-must not be used. Other compressors are allowed and may be added to this 
-list in the future
+                             Layout of a File
 
-                                Compressor strategy
+A zisofs2 file consists of these parts in this sequence, without gaps:
 
-The default strategy for a compressor is to compress each input data block 
-independently. The zisofs2 spec may define in the future other strategies,
-which will have a new @alg_id, @alg_char and a description in this section.
+  Part              Size in bytes       Described in section
+  ------------------------------------------------------------------------
+  File header       24                  File Header
+  Block pointers    8 * (n + 1)         Block Pointers
+  Block data        p[n] - p[0]         Data Part
+  Reserved area     L - p[n]            Reserved Area
+
+with
+  block_size = 2 to the power of @hdr_bsize
+  n          = ceil(@size / block_size)     (the number of blocks)
+  p[i]       = block pointer number i, counted from 0 to n
+
+The original file is divided into n blocks of block_size bytes. Only the
+last block may be shorter. Its length is @size - (n - 1) * block_size.
+This is called the "original length" of a block. If @size is 0, then n is 0
+and there is no block at all.
 
 
                                 File Header
@@ -61,56 +102,248 @@ Offset     Type         Identifier    Contents
   0        (8 bytes)    @hdr_magic    Magic num (EF 22 55 A1 BC 1B 95 A0)
   8        7.1.1        @hdr_version  File header version (0)
   9        7.1.1        @hdr_size     header_size >> 2 (6)
- 10        7.1.1        @alg_id       Algorithm Type (>=1)
- 11        7.1.1        @hdr_bsize    log2(block_size) (15, 16, or 17)
+ 10        7.1.1        @alg_id       Algorithm number, see **ALGORITHMS**
+ 11        7.1.1        @hdr_bsize    log2(block_size) (15 to 20)
  12        #uint64      @size         Uncompressed file size
- 20        (4 bytes)    -             Padding. Ignored
+ 20        #uint32      @hdr_crc      Header and pointer check, or 0
 
 So its size is 24.
 
-Readers shall be able to handle log2(block_size) values 15, 16 and 17
-i.e. block sizes 32 kB, 64 kB, and 128 kB. Writers must not use
-other sizes.
+@hdr_version MUST be 0.
+
+@hdr_size MUST be 6.
+(Note) Neither field can announce a change of the format. Readers which
+were written before this revision do not examine @hdr_version and cannot
+skip a longer header.
+
+@hdr_bsize MUST be 15, 16, 17, 18, 19, or 20, i.e. block sizes 32 KiB,
+64 KiB, 128 KiB, 256 KiB, 512 KiB, or 1 MiB. Readers MUST be able to
+handle all six.
+(Note) A reader has to decompress a whole block in order to deliver any
+byte of it. 128 KiB is the default of libisofs with zisofs2.
+
+@size MUST NOT be larger than 2^63 - 1. See section **LIMITS**.
+
+@hdr_crc is described in section Header Check. In Revision 2.0-dev these
+four bytes were padding which readers ignored.
+
 
                                Block Pointers
 
-There are ceil(input_size / block_size) input resp. output blocks.
-Each input block is of fixed size whereas the output blocks have varying
-size (down to 0). For each output block there is an offset pointer giving
-its byte address in the overall file content. The next block pointer in the
-array tells the start of the next block which begins immediately after the
-end of its predecessor. A final pointer (*eob*) gives the first invalid 
-byte address and thus marks the end of the last block.
+There are n blocks and n + 1 block pointers. They are stored directly after
+the file header, i.e. beginning at byte 24, as an array of values in
+#uint64 format (8 bytes).
 
-So there are ceil(input_size / block_size) + 1 block pointers.
-They are stored directly after the file header, i.e. beginning at byte 24, 
-as an array of values in #uint64 format (8 bytes).
+p[i] is the byte address of the first byte of block i, counted from the
+start of the zisofs2 file. p[i + 1] is the address of the first byte after
+block i. So block i occupies p[i + 1] - p[i] bytes. This is called its
+"stored length". The final pointer p[n] is the address of the first byte
+after the last block. It is called *eob*.
 
-Legacy format (zisofs) may be used, which is described in section *LEGACY*
+The following rules apply:
 
+  [P1] p[0] MUST be 24 + 8 * (n + 1).
+       I.e. the first block begins immediately after the pointer array.
+
+  [P2] p[i] MUST NOT be larger than p[i + 1].
+       I.e. pointer values never decrease.
+
+  [P3] p[n] MUST NOT be larger than L.
+
+  [P4] The stored length of a block MUST NOT be larger than
+       block_size + block_size / 16.
+
+There is no gap between blocks and no alignment. A block may begin at any
+byte address. It may reach over the border of logical blocks and of File
+Sections of the ISO 9660 filesystem.
+
+(Note) The limit [P4] gives 34816 bytes with 32 KiB blocks and 1114112
+bytes with 1 MiB blocks. It lets a reader work with a fixed input buffer.
+Linux refuses version 1 blocks which are stored with more than about
+block_size * 1.14 bytes.
 
 
                                  Data Part
 
-The data part begins immediately after the pointer array (*eob*). In 
-principle it consists of the variable length output blocks as delivered by 
-different compression algorithms when fed with the fixed size input blocks.
+The data part begins immediately after the pointer array. It consists of
+the blocks in the sequence of their numbers.
 
-A special case of input and output block is defined:
-Zero-length blocks represent a block full of 0-bytes.
-Such input blocks do not get processed by compress2() but shall be mapped 
-to 0-sized output directly. Vice versa 0-sized blocks have to bypass 
-uncompress() when being read.
+Each block is compressed independently of all other blocks.
+
+A block with stored length 0 represents a block of which all bytes are 0.
+The number of these bytes is the original length of the block. This applies
+to the last block, too. A writer SHOULD store a block of which all bytes
+are 0 with stored length 0. No decompression is applied to such a block.
+(Note) A reader may present such blocks as zero bytes or as a hole of a
+sparse file.
+
+A block with stored length larger than 0 MUST consist of exactly one
+compressed unit of the algorithm which @alg_id announces. The unit MUST end
+exactly at the end of the block. Its decompression MUST yield exactly the
+original length of the block. Section **ALGORITHMS** defines the compressed
+unit of each algorithm.
+
+
+                               Reserved Area
+
+The bytes from *eob* to the end of the zisofs2 file are reserved for future
+revisions of this specification.
+
+Writers MUST NOT put bytes there. So with files of this revision p[n] is
+equal to L.
+
+Readers MUST NOT take offense if p[n] is smaller than L. They MUST ignore
+the bytes from *eob* on.
+
+
+                               **ALGORITHMS**
+
+    @alg_id   @alg_char           Algorithm     Status
+    ----------------------------------------------------------------------
+     1        "PZ" (50)(5A)       zlib          required
+     2        "XZ" (58)(5A)       XZ            reserved, not specified
+     3        "L4" (4C)(34)       LZ4           reserved, not specified
+     4        "ZD" (5A)(44)       Zstandard     optional
+     5        "B2" (42)(32)       Bzip2         reserved, not specified
+     6        "LP" (4C)(50)       lzip          optional
+
+@alg_id is the 7.1.1 value in the file header. @alg_char is the pair of
+ASCII characters which is recorded as 2 bytes in the System Use entry.
+Both tell the same. The table is the only connection between them.
+
+@alg_id 0 and @alg_char "pz" (70)(7A) belong to version 1 of zisofs and
+MUST NOT be used with the file header of zisofs2.
+
+"required" means that every reader MUST be able to decompress it.
+"optional" means that a reader MAY lack support for it. A writer which uses
+an optional algorithm produces files which not all readers can decompress.
+"reserved, not specified" means that the numbers are occupied but that this
+revision does not define the compressed unit. Writers MUST NOT use them.
+Readers MUST treat them like unknown algorithms.
+
+With all algorithms each block is compressed independently. A different
+strategy would get a new @alg_id and @alg_char.
+
+New algorithms may be added to this list by future revisions. An addition
+has to name a public description of the compressed data, to define the
+compressed unit of a block, and to limit the memory which a reader needs
+for a block to a size that depends only on block_size. It has to obey
+rule [P4]. Its @alg_char MUST NOT begin with "P" or "p" and MUST NOT end
+with "Z" or "z". See section **COMPATIBILITY** for the reason.
+
+- Algorithm 1, "PZ", zlib
+
+  The compressed unit is one zlib stream as of RFC 1950 with compression
+  method 8 (deflate, RFC 1951). It ends with the ADLER-32 checksum of the
+  original bytes of the block.
+  Bit FDICT of the stream header MUST be 0. I.e. no preset dictionary.
+
+  Any compressor which produces such streams may be used. The reader cannot
+  tell them apart.
+  Readers SHOULD verify the ADLER-32 checksum.
+
+  (Note) Function compress2() of zlib produces such a stream and function
+  uncompress() reads it. Bytes which cannot be compressed grow by 16 bytes
+  per 32 KiB block and by 326 bytes per 1 MiB block with compress2().
+
+- Algorithm 4, "ZD", Zstandard
+
+  The compressed unit is one Zstandard frame as of RFC 8878. It begins with
+  the magic number (28)(B5)(2F)(FD). Skippable frames MUST NOT be used.
+
+  In the Frame_Header_Descriptor:
+    Single_Segment_Flag MUST be 1. So field Frame_Content_Size is present
+      and there is no Window_Descriptor. The decompression window is as
+      large as the original length of the block.
+    Frame_Content_Size MUST be the original length of the block.
+    Dictionary_ID_Flag MUST be 0. I.e. no dictionary.
+    Content_Checksum_Flag SHOULD be 1. Readers SHOULD verify the checksum
+      if it is present.
+
+  (Note) libzstd sets Single_Segment_Flag by itself if the content size
+  is announced and the compression window is not smaller than the block.
+  Compression parameter windowLog = @hdr_bsize ensures the latter. Level 1
+  with 1 MiB blocks does not set the flag without this parameter.
+  The frame header of a block of full length has 7 bytes with 32 KiB and
+  64 KiB blocks, else 9 bytes. The checksum has 4 bytes. Bytes which cannot
+  be compressed grow by 14 bytes per 32 KiB block and by 37 bytes per 1 MiB
+  block, checksum included.
+
+- Algorithm 6, "LP", lzip
+
+  The compressed unit is one lzip member of format version 1 as described
+  in the chapters "File format" and "Format of the LZMA stream in lzip
+  files" of the lzip manual:
+
+    Size   Name          Contents
+    ----------------------------------------------------------------------
+      4    ID string     "LZIP" (4C)(5A)(49)(50)
+      1    VN            Version number, 1
+      1    DS            Coded dictionary size
+      ?    LZMA stream   Finished by an "End Of Stream" marker
+      4    CRC32         CRC of the original bytes of the block
+      8    Data size     Number of original bytes
+      8    Member size   Number of bytes of the member, header and trailer
+                         included
+
+  All multibyte values are little endian. The lzip format fixes the LZMA
+  properties to literal context bits 3, literal position bits 0, position
+  bits 2. The lzip manual calls this stream "LZMA-302eos".
+
+  The dictionary size which DS tells MUST NOT be larger than block_size.
+  (The smallest dictionary size of lzip is 4 KiB.)
+  Data size MUST be the original length of the block.
+  Member size MUST be the stored length of the block.
+  There MUST NOT be more than one member in a block.
+
+  Readers MUST check Data size and Member size. They SHOULD verify CRC32.
+
+  (Note) Header and trailer have 26 bytes together. lzip has no way to
+  store bytes without compression. Bytes which cannot be compressed grow by
+  about 1.5 percent: about 480 bytes per 32 KiB block, about 14400 bytes
+  per 1 MiB block.
+
+
+                                Header Check
+
+@hdr_crc protects the file header and the block pointers. One damaged
+pointer would else misplace all following blocks without any error message.
+
+The check value is the CRC-32 of ISO 3309 and ITU-T V.42, which is used by
+zlib function crc32(), gzip, and lzip, too. (Polynomial 04C11DB7, reflected
+EDB88320, start value FFFFFFFF, final exclusive-or with FFFFFFFF.
+The CRC-32 of the 9 ASCII characters "123456789" is CBF43926.)
+It is computed over these bytes in this sequence:
+
+  - bytes 0 to 19 of the file header
+  - all bytes of the block pointer array, i.e. byte 24 to byte p[0] - 1
+
+It is recorded as #uint32.
+
+Value 0 means that no check value is recorded.
+Writers SHOULD record the check value. If the computed value is 0, then
+the file stays without check value.
+
+A reader which has the whole pointer array at hand SHOULD verify a check
+value which is not 0. Other readers MAY ignore @hdr_crc.
+
+(Note) Readers of Revision 2.0-dev ignore these four bytes. So a file with
+check value is readable for them.
 
 
                          ZF System Use Entry Format
+
+Inside an ISO 9660 filesystem a file is a zisofs2 file if and only if its
+Directory Record bears a valid ZF or Z2 entry as described here. The magic
+number in the file content alone MUST NOT cause a reader to decompress a
+file of an ISO 9660 filesystem.
 
 The ZF entry follows the general layout of SUSP resp. RRIP.
 Its fields are:
 
   [1] "BP 1 to BP 2 - Signature Word" shall be (5A)(46) ("ZF").
 
-  [2] "BP 3 - Length" shall specify as an 8-bit number the length in 
+  [2] "BP 3 - Length" shall specify as an 8-bit number the length in
       bytes of the ZF entry recorded according to ISO 9660:7.1.1.
       This length is 16 decimal.
       Refer to **LEGACY**
@@ -120,30 +353,40 @@ Its fields are:
 
   [4] "BP 5 to BP 6 - Algorithm"  shall be two chars to indicate the
       compression algorithm. For example, (50)(5A) ("PZ")
-      (This is a copy of @alg_char). Refer to **LEGACY**
+      (This is @alg_char which belongs to @alg_id in the file header.)
+      Refer to **LEGACY**
 
-  [5] "BP 7 - Header Size Div 4" shall specify as an 8-bit number the 
-      number of 4-byte words in the header part of the file data recorded 
-      according to ISO 9660:7.1.1.
-      (This is a copy of @hdr_size).
+  [5] "BP 7 - Header Size Div 4" shall specify as an 8-bit number the
+      number of 4-byte words in the header part of the file data recorded
+      according to ISO 9660:7.1.1. This number is 6.
+      (This is a copy of header byte 9 (@hdr_size), resp. header BP 10.)
 
-  [6] "BP 8 - Log2 of Block Size" shall specify as an 8-bit number the 
+  [6] "BP 8 - Log2 of Block Size" shall specify as an 8-bit number the
       binary logarithm of the compression block size recorded according to
       ISO 9660:7.1.1.
-      (This is a copy of header byte 13 (@hdr_bsize), resp. header BP 14.
-       The value has to be 15, 16 or 17 i.e. 32 kiB, 64 kiB, or 128 kiB.)
+      (This is a copy of header byte 11 (@hdr_bsize), resp. header BP 12.
+       The value has to be 15 to 20, i.e. 32 KiB to 1 MiB.)
 
   [7] "BP 9 to BP 16 - Virtual Uncompressed File Size" shall contain
-      as a 64-bit unsigned little endian number the uncompressed 
-      file size represented by the given extent. Refer to **LEGACY**
-       
+      as a 64-bit unsigned little endian number the uncompressed
+      size of the whole file. (This is a copy of @size.)
+      Refer to **LEGACY**
 
-  | 'Z' | 'F' | LENGTH | 2 | 'P' | 'Z' | HEADER SIZE DIV 4 | 
+
+  | 'Z' | 'F' | LENGTH | 2 | 'P' | 'Z' | HEADER SIZE DIV 4 |
   | LOG2 BLOCK SIZE | UNCOMPRESSED SIZE |
 
-Example (block size 128 kiB, uncompressed file size = 40 TB):
-  { 'Z',  'F',  16,   2,  'P',  'Z',    8,   17,
-   0x00, 0x80, 0xCA, 0x39, 0x61, 0x24, 0x00, 0x00 }
+Example (block size 128 KiB, uncompressed file size = 5 GiB):
+  { 'Z',  'F',  16,   2,  'P',  'Z',    6,   17,
+   0x00, 0x00, 0x00, 0x40, 0x01, 0x00, 0x00, 0x00 }
+
+The entry and the file header MUST tell the same about algorithm, header
+size, block size, and uncompressed size.
+The entry decides whether the file is compressed. It gives the file size
+which the reader reports before it has read any file content.
+
+The ZF and Z2 entries are not announced by an ER entry. They are not part
+of RRIP 1.12.
 
 
                          Z2 System Use Entry Format
@@ -165,6 +408,148 @@ number itself:
 
   [3] "BP 4 - System Use Entry Version" shall be 2 as in ISO 9660:7.1.1.
 
+Readers MUST treat Z2 entries like ZF entries of version 2.
+A Z2 entry MUST NOT announce algorithm "pz".
+A Directory Record MUST NOT bear more than one entry out of ZF and Z2.
+
+
+                        Rules for ISO 9660 Filesystems
+
+- Files with more than one File Section
+
+  A zisofs2 file of 4 GiB or more needs more than one File Section, because
+  the data length of a File Section is a 32-bit number. This demands
+  ISO 9660 Level 3.
+
+  The zisofs2 file is the concatenation of its File Sections in the
+  sequence of their Directory Records. File header, block pointers and
+  blocks may reach over the border between File Sections.
+
+  Each Directory Record of the file MUST bear the same ZF or Z2 entry. Its
+  field [7] tells the uncompressed size of the whole file, not of the
+  File Section.
+
+- Hard links
+
+  All Directory Records which point to the same zisofs2 file MUST bear the
+  same ZF or Z2 entry.
+
+- Files which shall not be compressed
+
+  A writer MUST NOT record a file as zisofs2 file if L would be larger than
+  the uncompressed size. It SHOULD NOT do so if the zisofs2 file would not
+  occupy fewer logical blocks than the original file.
+  (Note) So empty files are never compressed. libisofs does not compress
+  files of up to 2048 bytes.
+
+  El Torito boot images MUST NOT be compressed. Files which get read by
+  boot loaders SHOULD NOT be compressed, unless the boot loader is known to
+  read zisofs2.
+
+
+                           Requirements to Readers
+
+There are two kinds of failure. A reader MUST NOT mix them up.
+
+- The file is not a zisofs2 file for this reader.
+
+  This is the case if one of these statements is true:
+
+  [N1] The Directory Record bears no ZF and no Z2 entry.
+  [N2] It bears more than one entry out of ZF and Z2.
+  [N3] Field [2] of the entry is not 16.
+  [N4] Field [3] is not 2. (Version 1 is described in **LEGACY**.)
+  [N5] Field [4] is not an @alg_char which the reader can decompress.
+  [N6] Field [5] is not 6.
+  [N7] Field [6] is smaller than 15 or larger than 20.
+  [N8] Field [7] is larger than 2^63 - 1 or larger than the largest file
+       size which the reader can handle.
+
+  Then the reader MUST present the file as it is recorded. I.e. content and
+  size are those of the recorded bytes. No decompression happens. In the
+  cases [N2] to [N8] the reader SHOULD issue a warning.
+
+- The zisofs2 file is damaged.
+
+  This is the case if the ZF or Z2 entry passed above tests, but one of
+  these statements is true:
+
+  [D1] L is smaller than 24 + 8 * (n + 1).
+  [D2] @hdr_magic is not the magic number of zisofs2.
+  [D3] @hdr_version is not 0.
+  [D4] @hdr_size, @hdr_bsize, or @size differs from field [5], [6], or [7]
+       of the entry.
+  [D5] @alg_id is not the number which belongs to field [4] of the entry.
+  [D6] A block pointer violates rule [P1], [P2], [P3], or [P4].
+  [D7] The decompression of a block reports an error or does not yield
+       exactly the original length of the block.
+  [D8] The compressed unit of a block ends before the end of the block.
+  [D9] A block violates a rule which **ALGORITHMS** states with its
+       algorithm.
+  [D10] The reader verifies @hdr_crc or a checksum of a block and the
+       value does not match.
+
+  Then the reader MUST fail the read operation with an error. It MUST NOT
+  deliver the recorded bytes instead and MUST NOT deliver bytes of the
+  block in which the damage was detected.
+
+A reader MUST perform the tests [D1] to [D5] before it delivers the first
+byte of a file. It needs to read the first 24 bytes of the file for that.
+It MUST perform the tests [D6] to [D9] with each block pointer and with
+each block at the latest when it uses them. It need not examine pointers
+and blocks which it does not use.
+
+A reader MUST NOT reserve memory in proportion to the uncompressed size or
+to the number of blocks without a limit of its own. A small zisofs2 file
+can announce a very large uncompressed size.
+(Note) A file which consists only of zero bytes needs no more than header
+and pointers. With 1 MiB blocks these are 8 bytes per MiB of original
+size.
+
+A program which reads zisofs2 files outside of an ISO 9660 filesystem has
+no ZF entry. It takes algorithm, block size and uncompressed size from the
+file header and applies the tests [D1] to [D3] and [D6] to [D10]. It MUST
+refuse a file with a @hdr_size, @hdr_bsize, or @size which the tests
+[N6] to [N8] would not let pass, and a file with an @alg_id which it cannot
+decompress.
+
+
+                           Requirements to Writers
+
+A writer MUST produce files which pass all tests of section Requirements
+to Readers.
+
+It MUST write 0 into @hdr_version and MUST NOT put bytes into the
+Reserved Area.
+
+If a block cannot be stored within the limit of rule [P4] by the chosen
+algorithm, then the writer MUST NOT store the file with that algorithm.
+
+A writer SHOULD use algorithm 1 unless the user demands a different one.
+Only algorithm 1 is readable for all readers.
+
+A writer which converts a file with zisofs2 header into a file of an
+ISO 9660 filesystem with ZF or Z2 entry MUST apply the tests [D1] to [D3]
+and [N6] to [N8] and SHOULD apply the tests [D6] to [D10].
+
+
+                                 **LIMITS**
+
+The uncompressed size of a single zisofs2 compressed file is restricted to
+2^63 - 1 bytes. Block pointers are restricted to the same range.
+Larger files shall not be compressed.
+
+Readers may have lower limits. They treat larger files according to [N8].
+
+(Note) Known limits in December 2026:
+Linux restricts the size of a file in an ISO 9660 filesystem to 8 TiB and
+reads no more than 100 File Sections of a file. The latter are about
+400 GiB of zisofs2 file.
+libisofs by default handles no more than 2^25 block pointers per file.
+This is 1 TiB with 32 KiB blocks, 4 TiB with 128 KiB, 32 TiB with 1 MiB.
+An ISO 9660 filesystem with 2048 bytes per logical block cannot be larger
+than 8 TiB.
+
 
                                  **LEGACY**
 
@@ -175,9 +560,11 @@ with zisofs.
 - General behaviour
   The uncompressed size of a single zisofs compressed file is restricted
   to 4 GiB - 1. Larger files shall not be compressed.
+  The file must consist of a single File Section.
 
 - Supported algorithms
-  Only algorithm Zlib with default strategy is supported.
+  Only algorithm zlib is supported. The compressed unit is the same as with
+  algorithm 1 of zisofs2.
 
 - The file header must follow this structure:
 
@@ -188,10 +575,20 @@ with zisofs.
    13      7.1.1       @hdr_bsize    log2(block_size) (15, 16, or 17)
    14      (2 bytes)   -             Reserved, must be zero
 
-  So its size is 16.
+  So its size is 16. There is no @hdr_crc.
 
 - Block pointers
-  The array must use ISO 9660:7.3.1 (4 bytes) values.
+  The array must use ISO 9660:7.3.1 (4 bytes) values. It begins at byte 16.
+  So p[0] is 16 + 4 * (n + 1). The rules [P2] to [P4] apply.
+
+- Data part
+  As with zisofs2.
+
+- Requirements to readers and writers
+  This text does not change the rules for version 1. But readers and
+  writers SHOULD apply the tests of zisofs2 likewise, with header size 4
+  instead of 6, block size 15 to 17 instead of 15 to 20, and without
+  @hdr_version, @alg_id, and @hdr_crc.
 
 - ZF entry
 
@@ -205,44 +602,185 @@ Its fields are:
 
   [4] "BP 5 to BP 6 - Algorithm" must be (70)(7A) ("pz").
 
-  [5] "BP 7 - Header Size Div 4" - same as zisofs2.
+  [5] "BP 7 - Header Size Div 4" must be 4.
+      (This is a copy of header byte 12, resp. header BP 13.)
 
-  [6] "BP 8 - Log2 of Block Size" - same as zisofs2.
+  [6] "BP 8 - Log2 of Block Size" must be 15, 16, or 17.
+      (This is a copy of header byte 13, resp. header BP 14.)
 
   [7] "BP 9 to BP 16 - Uncompressed Size" This field shall be recorded
       according to ISO 9660:7.3.3.
       (This number is the same as @size )
 
-  | 'Z' | 'F' | LENGTH | 1 | 'p' | 'z' | HEADER SIZE DIV 4 | 
+  | 'Z' | 'F' | LENGTH | 1 | 'p' | 'z' | HEADER SIZE DIV 4 |
   | LOG2 BLOCK SIZE | UNCOMPRESSED SIZE |
 
 Example (block size 32 kiB, uncompressed file size = 1,234,567 bytes):
   { 'Z',  'F',   16,    1,  'p',  'z',    4,   15,
    0x87, 0xD6, 0x12, 0x00, 0x00, 0x12, 0xD6, 0x87 }
 
+A ZF entry with algorithm "pz" MUST have version 1. A ZF entry of version 1
+MUST have algorithm "pz". Signature "Z2" is not used with version 1.
+
+
+                             **COMPATIBILITY**
+
+This section is informative. It tells what was observed in December 2026
+with xorriso 1.5.6 and what was read in the source code of the mentioned
+programs. Nothing of it was tested with a mounted filesystem.
+
+- Readers which do not know zisofs2
+
+  Linux 7.4-rc6, libarchive, GRUB, and 7-Zip present a zisofs2 file as it
+  is recorded: header, block pointers, and compressed blocks, with size L.
+  Linux reports the unknown algorithm in the system log if the entry is ZF.
+  It is silent with Z2. The other programs are silent in both cases.
+  So a copy program gets garbage of plausible size without any error.
+  No zisofs2 reader outside of libisofs is known.
+
+- libisofs 1.5.4 to 1.5.8 as reader of files of this revision
+
+  Algorithm 1 with @hdr_crc: read correctly. The check value is ignored.
+  Algorithm 4 "ZD" and algorithm 6 "LP": warning "Invalid ZF entry" when
+    the ISO filesystem gets loaded. The file is presented as recorded.
+  A file with zisofs2 header and @alg_id 6 on hard disk makes xorriso
+    option -zisofs by_magic=v2 fail when it creates an ISO filesystem.
+
+- @alg_char which begins with "P" or ends with "Z"
+
+  libisofs up to 1.5.8 takes each such pair in a ZF entry of version 2 for
+  a known algorithm. With "XZ" the file then yields a read error instead
+  of being presented as recorded. With a pair which libisofs does not know
+  at all, like "LZ", the whole ISO filesystem cannot be loaded.
+  This is why lzip got "LP" and why future pairs must avoid both letters.
+
+- Fields which cannot be used for future extensions
+
+  @hdr_version and the version of the ZF entry are not examined by all
+  readers. A ZF entry longer than 16 bytes and a file header longer than
+  24 bytes are refused by libisofs. Bytes between pointer array and first
+  block or between blocks break readers which do not seek.
+  So an incompatible change of the format needs a new signature of the
+  System Use entry and a new magic number, like it was done with zisofs2.
+
+- Room for future extensions which old readers do not see
+
+  The Reserved Area after *eob*.
+  A new System Use entry beside an unchanged ZF or Z2 entry.
+
+
+                               **EXAMPLES**
+
+This section is informative.
+
+- A file of 300000 zero bytes, block size 128 KiB, algorithm 1.
+  n is 3. There are 4 pointers and no block data. L is 56.
+
+    0000  EF 22 55 A1 BC 1B 95 A0 00 06 01 11 E0 93 04 00
+    0010  00 00 00 00 09 48 65 BB 38 00 00 00 00 00 00 00
+    0020  38 00 00 00 00 00 00 00 38 00 00 00 00 00 00 00
+    0030  38 00 00 00 00 00 00 00
+
+  @size is 0x493E0. @hdr_crc is BB654809. All pointers are 0x38 = 56.
+
+- A file of 131072 bytes 'A' followed by 68928 zero bytes, block size
+  128 KiB, algorithm 1, compressed by compress2() with level 9.
+  n is 2. There are 3 pointers. L is 199.
+
+    0000  EF 22 55 A1 BC 1B 95 A0 00 06 01 11 40 0D 03 00
+    0010  00 00 00 00 80 38 FC D7 30 00 00 00 00 00 00 00
+    0020  C7 00 00 00 00 00 00 00 C7 00 00 00 00 00 00 00
+    0030  78 DA ...
+
+  @size is 0x30D40. @hdr_crc is D7FC3880. p[0] is 48. Block 0 has 151
+  bytes which end with ADLER-32 (76)(2F)(07)(9F). p[1] and p[2] are 199.
+  Block 1 has stored length 0 and original length 68928.
+
+- A block of algorithm 4 begins with (28)(B5)(2F)(FD). If it has 32 KiB of
+  original length and a checksum, then the next byte is (64) and the two
+  bytes after that tell the original length minus 256.
+
+- A block of algorithm 6 with 32 KiB of original length and dictionary size
+  32 KiB begins with (4C)(5A)(49)(50)(01)(0F).
+
+
+                                **CHANGES**
+
+Changes towards Revision 2.0-dev of 1 Oct 2020.
+
+Corrections. They describe what libisofs does since version 1.5.4, or they
+state as rule what all known zisofs2 files fulfill anyway:
+
+  - Block size may be 15 to 20. The old text said 15 to 17.
+  - The hexadecimal values of @alg_char "XZ", "L4", "ZD", "B2" were those
+    of lowercase letters. libisofs writes uppercase.
+  - The example of the ZF entry showed header size 8 instead of 6. Its file
+    size was larger than Linux can handle.
+  - Field [6] of the ZF entry referred to the header byte of version 1.
+  - Field [7] of the ZF entry was said to tell the size "represented by the
+    given extent". It tells the size of the whole file. Section Rules for
+    ISO 9660 Filesystems is new. It describes what xorriso does with files
+    of more than one File Section.
+  - *eob* was used with two meanings.
+  - The text named functions of zlib where it described all algorithms.
+    Now algorithm 1 is defined as zlib stream of RFC 1950.
+  - The rules [P1] to [P4] are new as rules. The old text described [P1]
+    and [P2] but did not demand them. [P3] and [P4] were missing.
+  - It is now stated that a block must decompress to exactly its original
+    length, that a block of stored length 0 may be the short last block,
+    and what a file of size 0 looks like.
+  - It is now stated what @hdr_version and @hdr_size must be.
+  - It is now stated that the ZF or Z2 entry decides whether a file is
+    compressed, that entry and file header must agree, and that only one
+    entry out of ZF and Z2 is allowed.
+  - Sections Requirements to Readers and Requirements to Writers are new.
+    The old text did not tell what a reader shall do with unexpected data.
+  - The maximum size was 2^64 - 1. Now it is 2^63 - 1.
+  - The algorithms 2, 3, and 5 had numbers but no description of their
+    compressed data. Now they are marked as not specified.
+  - This text no longer claims to reflect the Linux kernel, which does not
+    read zisofs2, and mkzftree2 of zisofs2-tools, a proof of concept.
+
+Additions. They are new with this revision:
+
+  - @hdr_crc in the four bytes which were padding. Section Header Check.
+  - Algorithm 4, Zstandard, is specified.
+  - Algorithm 6, lzip, is new.
+  - Rules for new algorithms and for their @alg_char.
+  - The Reserved Area after *eob*.
+  - Sections **LIMITS**, **COMPATIBILITY**, and **EXAMPLES**.
+
 
 References:
+
+libisofs, libisoburn, xorriso
+  https://dev.lovelyhq.com/libburnia/libisofs
+  https://www.gnu.org/software/xorriso/
 
 zisofs2-tools
   https://github.com/vk496/zisofs2-tools
 
 zisofs-tools
-  http://freshmeat.net/projects/zisofs-tools/
+  https://mirrors.edge.kernel.org/pub/linux/utils/fs/zisofs/
+
+RFC 1950 (zlib), RFC 1951 (deflate), RFC 2119, RFC 8878 (Zstandard)
+  https://www.rfc-editor.org/
 
 zlib:
   /usr/include/zlib.h
+  https://zlib.net/
 
-cdrtools with mkisofs
-  ftp://ftp.berlios.de/pub/cdrecord/alpha
+lzip manual, chapters "File format" and "Stream format"
+  https://www.nongnu.org/lzip/manual/lzip_manual.html
 
 ECMA-119 aka ISO 9660
-  http://www.ecma-international.org/publications/files/ECMA-ST/Ecma-119.pdf
+  https://ecma-international.org/publications-and-standards/standards/ecma-119/
 
 SUSP 1.12
-  ftp://ftp.ymi.com/pub/rockridge/susp112.ps
+  IEEE P1281, System Use Sharing Protocol, draft 1.12
 
 RRIP 1.12
-  ftp://ftp.ymi.com/pub/rockridge/rrip112.ps
+  IEEE P1282, Rock Ridge Interchange Protocol, draft 1.12
 
 ---------------------------------------------------------------------------
 
@@ -250,7 +788,7 @@ This text is under
 Copyright (c) 2009 - 2010, 2020 Thomas SCHMITT <scdbackup@gmx.net>
 Copyright (c) 2020 - Valentín KIVACHUK BURDÁ <mail@vk496.es>
 It shall reflect the effective technical specifications as implemented in
-zisofs2-tools and the Linux kernel. So please contact mailing list
+libisofs. So please contact mailing list
 <bug-xorriso@gnu.org> or to the copyright holders in private, if you
 want to make changes.
 Only if you cannot reach the copyright holder for at least one month it is

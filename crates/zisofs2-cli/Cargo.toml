@@ -1,0 +1,28 @@
+[package]
+name = "zisofs2-cli"
+description = "Command line tool for zisofs2 compressed files, trees and ISO 9660 images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "zisofs2"
+path = "src/main.rs"
+
+[features]
+default = ["mount"]
+# FUSE mount of trees and images. Needs fusermount3 at run time.
+mount = ["dep:fuser", "dep:libc"]
+
+[dependencies]
+zisofs2 = { path = "../zisofs2" }
+clap = { version = "4.5", features = ["derive"] }
+rayon = "1.10"
+walkdir = "2"
+fuser = { version = "0.19", default-features = false, optional = true }
+libc = { version = "0.2", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

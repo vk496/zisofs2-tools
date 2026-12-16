@@ -1,0 +1,18 @@
+[package]
+name = "zisofs2"
+description = "Reader and writer for the zisofs2 transparent compression format of ISO 9660"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crc32fast = "1.5"
+libdeflate-sys = "1.25"
+liblzma-sys = { version = "0.4.10", features = ["static"] }
+rayon = "1.10"
+zstd-safe = { version = "8", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,222 @@
+//! zisofs2: command line tool for zisofs2 compressed files, directory trees
+//! and ISO 9660 images.
+
+mod isocmd;
+#[cfg(feature = "mount")]
+mod mount;
+mod tree;
+mod util;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use zisofs2::{Algorithm, Version, WriteOptions};
+
+#[derive(Parser)]
+#[command(
+    name = "zisofs2",
+    version,
+    about = "Transparent compression for ISO 9660 filesystems (zisofs2, zisofs)"
+)]
+struct Cli {
+    /// Number of threads. Default: one per CPU.
+    #[arg(short = 'j', long, global = true)]
+    jobs: Option<usize>,
+    /// Report each file.
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Alg {
+    /// Algorithm 1, readable by every zisofs2 reader.
+    Zlib,
+    /// Algorithm 4, Zstandard. Optional for readers.
+    Zstd,
+    /// Algorithm 6, lzip. Optional for readers.
+    Lzip,
+}
+
+#[derive(Args)]
+struct CompressArgs {
+    /// File or directory to compress.
+    input: PathBuf,
+    /// Result: a file, or a directory which mirrors the input directory.
+    output: PathBuf,
+    /// Compression algorithm.
+    #[arg(short, long, value_enum, default_value = "zlib")]
+    algorithm: Alg,
+    /// Block size: 32k, 64k, 128k, 256k, 512k, 1m.
+    #[arg(short, long, default_value = "128k", value_parser = util::parse_block_size)]
+    block_size: u8,
+    /// Compression level: zlib 1-12 (default 9), zstd 1-22 (19), lzip 0-9 (6).
+    #[arg(short, long)]
+    level: Option<u32>,
+    /// Write zisofs version 1: zlib, blocks up to 128k, files below 4 GiB.
+    #[arg(long)]
+    legacy: bool,
+    /// Do not record the check value of header and block pointers.
+    #[arg(long)]
+    no_header_check: bool,
+    /// In a tree, compress every file, even if that saves no 2048 byte block.
+    #[arg(short, long)]
+    force: bool,
+    /// Replace existing output files.
+    #[arg(short, long)]
+    overwrite: bool,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Compress a file, or a directory tree for `xorriso -zisofs by_magic=v2`.
+    Compress(CompressArgs),
+    /// Uncompress a file ("-" writes to standard output) or a directory tree.
+    Extract {
+        input: PathBuf,
+        output: PathBuf,
+        /// Replace existing output files.
+        #[arg(short, long)]
+        overwrite: bool,
+    },
+    /// Check files or trees against every rule of the specification.
+    Verify {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Show the header of compressed files.
+    Info {
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// List all blocks.
+        #[arg(long)]
+        blocks: bool,
+    },
+    /// Read ISO 9660 images.
+    Iso {
+        /// Block number of the volume descriptors, for older sessions.
+        #[arg(long, global = true)]
+        superblock: Option<u64>,
+        #[command(subcommand)]
+        command: IsoCommand,
+    },
+    /// Mount a compressed tree or an ISO image read-only, uncompressed.
+    #[cfg(feature = "mount")]
+    Mount {
+        /// Directory tree or ISO image.
+        source: PathBuf,
+        mountpoint: PathBuf,
+        /// Block number of the volume descriptors of an image.
+        #[arg(long)]
+        superblock: Option<u64>,
+        /// Let other users access the mount (needs user_allow_other in /etc/fuse.conf).
+        #[arg(long)]
+        allow_other: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IsoCommand {
+    /// List files with their compression state.
+    Ls {
+        image: PathBuf,
+        #[arg(default_value = "/")]
+        path: String,
+    },
+    /// Write the content of a file to standard output.
+    Cat {
+        image: PathBuf,
+        path: String,
+        /// The recorded bytes, without decompression.
+        #[arg(long)]
+        raw: bool,
+    },
+    /// Extract a file or a tree.
+    Extract {
+        image: PathBuf,
+        /// What to extract.
+        path: String,
+        dest: PathBuf,
+        /// Keep compressed files compressed, e.g. to feed them to xorriso again.
+        #[arg(long)]
+        raw: bool,
+        /// Replace existing output files.
+        #[arg(short, long)]
+        overwrite: bool,
+    },
+    /// Check every compressed file of the image.
+    Verify { image: PathBuf },
+}
+
+fn run(cli: Cli) -> util::CliResult<bool> {
+    let verbose = cli.verbose;
+    match cli.command {
+        Command::Compress(a) => {
+            let options = WriteOptions {
+                version: if a.legacy { Version::V1 } else { Version::V2 },
+                alg: match a.algorithm {
+                    Alg::Zlib => Algorithm::Zlib,
+                    Alg::Zstd => Algorithm::Zstd,
+                    Alg::Lzip => Algorithm::Lzip,
+                },
+                shift: a.block_size,
+                level: a.level,
+                header_check: !a.no_header_check,
+            };
+            let job = tree::CompressJob {
+                options,
+                force: a.force,
+                overwrite: a.overwrite,
+                verbose,
+            };
+            tree::cmd_compress(&a.input, &a.output, &job)
+        }
+        Command::Extract {
+            input,
+            output,
+            overwrite,
+        } => tree::cmd_extract(&input, &output, overwrite, verbose),
+        Command::Verify { paths } => tree::cmd_verify(&paths, verbose),
+        Command::Info { files, blocks } => tree::cmd_info(&files, blocks),
+        Command::Iso {
+            superblock,
+            command,
+        } => match command {
+            IsoCommand::Ls { image, path } => isocmd::cmd_ls(&image, &path, superblock),
+            IsoCommand::Cat { image, path, raw } => isocmd::cmd_cat(&image, &path, raw, superblock),
+            IsoCommand::Extract {
+                image,
+                path,
+                dest,
+                raw,
+                overwrite,
+            } => isocmd::cmd_extract(&image, &path, &dest, raw, overwrite, verbose, superblock),
+            IsoCommand::Verify { image } => isocmd::cmd_verify(&image, verbose, superblock),
+        },
+        #[cfg(feature = "mount")]
+        Command::Mount {
+            source,
+            mountpoint,
+            superblock,
+            allow_other,
+        } => mount::cmd_mount(&source, &mountpoint, superblock, allow_other),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(n) = cli.jobs {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(n.max(1))
+            .build_global();
+    }
+    match run(cli) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("zisofs2: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
