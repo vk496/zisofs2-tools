@@ -718,3 +718,66 @@ fn convert_keeps_boot_files_and_attributes() {
 fn text_of(root: &Path, rel: &str) -> Vec<u8> {
     fs::read(root.join(rel)).unwrap()
 }
+
+#[test]
+fn testvectors_are_consistent() {
+    if !have_xorriso() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("tv");
+    ok(&["testvectors", s(&dir)]);
+    let manifest = fs::read_to_string(dir.join("MANIFEST.tsv")).unwrap();
+    let rows: Vec<Vec<&str>> = manifest
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(rows.len() >= 35, "{} cases", rows.len());
+    for row in &rows {
+        assert!(dir.join("images").join(format!("{}.iso", row[0])).exists());
+        match row[1] {
+            "ok" => assert_ne!(row[4], "-"),
+            "plain" => assert!(row[2].starts_with('N')),
+            "damaged" => assert!(row[2].starts_with('D')),
+            other => panic!("{other}"),
+        }
+    }
+    // The program agrees with its own manifest through the public commands.
+    for row in &rows {
+        let image = dir.join("images").join(format!("{}.iso", row[0]));
+        let out = zisofs2(&["iso", "cat", s(&image), "/data"]);
+        match row[1] {
+            "ok" | "plain" => {
+                assert!(out.status.success(), "{}", row[0]);
+                assert_eq!(out.stdout.len().to_string(), row[3], "{}", row[0]);
+                assert_eq!(format!("{:08x}", crc32(&out.stdout)), row[4], "{}", row[0]);
+            }
+            _ => {
+                assert!(
+                    !out.status.success(),
+                    "{}: damaged file was delivered",
+                    row[0]
+                );
+            }
+        }
+    }
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, e) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB88320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *e = c;
+    }
+    !data.iter().fold(!0u32, |c, &b| {
+        table[((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8)
+    })
+}

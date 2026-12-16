@@ -1,0 +1,29 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: sudo apt-get update && sudo apt-get install -y xorriso lzip zstd fuse3 libfuse3-dev musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: cargo test --release
+      - name: Build without FUSE, static
+        run: cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+      - name: Pack
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/zisofs2 dist/zisofs2-linux-x86_64-nomount
+          ./target/x86_64-unknown-linux-musl/release/zisofs2 man > dist/zisofs2.1 || true
+          cd dist && sha256sum * > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zisofs2-linux
+          path: dist/

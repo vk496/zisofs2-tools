@@ -3,12 +3,15 @@
 
 #[cfg(feature = "mount")]
 mod convert;
+mod extra;
 mod glob;
 mod isocmd;
 #[cfg(feature = "mount")]
 mod mount;
 mod tree;
 mod util;
+#[cfg(feature = "mount")]
+mod vectors;
 #[cfg(feature = "mount")]
 mod view;
 
@@ -98,6 +101,42 @@ enum Command {
         #[arg(long)]
         blocks: bool,
     },
+    /// Compare algorithms, block sizes and levels on your own data.
+    Bench {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Algorithms, comma separated.
+        #[arg(short, long, default_value = "zlib,zstd,lzip")]
+        algorithms: String,
+        /// Block sizes, comma separated.
+        #[arg(short, long, default_value = "64k,128k,256k,1m")]
+        block_sizes: String,
+        /// Levels, comma separated (default: the default of each algorithm).
+        #[arg(short, long)]
+        levels: Option<String>,
+        /// Use at most this much input, in MiB.
+        #[arg(long, default_value_t = 256)]
+        max_mib: u64,
+        /// Machine readable output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write a corpus of valid and damaged images for testing other readers.
+    #[cfg(feature = "mount")]
+    Testvectors {
+        /// Directory to fill.
+        dir: PathBuf,
+        /// The xorriso program.
+        #[arg(long, default_value = "xorriso")]
+        xorriso: String,
+    },
+    /// Print a completion script for a shell.
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// Print the manual page (roff) to standard output.
+    Man,
     /// Read ISO 9660 images.
     Iso {
         /// Block number of the volume descriptors, for older sessions.
@@ -203,6 +242,13 @@ struct ConvertArgs {
 
 #[derive(Subcommand)]
 enum IsoCommand {
+    /// Describe an image: volume, boot setup, and how much is compressed how.
+    Info {
+        image: PathBuf,
+        /// Machine readable output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a copy of an image with other compression: other algorithm,
     /// block size or level, or none. Needs xorriso and FUSE.
     #[cfg(feature = "mount")]
@@ -267,6 +313,40 @@ fn run(cli: Cli) -> util::CliResult<bool> {
             overwrite,
         } => tree::cmd_extract(&input, &output, overwrite, verbose),
         Command::Verify { paths } => tree::cmd_verify(&paths, verbose),
+        Command::Bench {
+            inputs,
+            algorithms,
+            block_sizes,
+            levels,
+            max_mib,
+            json,
+        } => extra::cmd_bench(&extra::BenchJob {
+            inputs,
+            algorithms,
+            block_sizes,
+            levels,
+            max_bytes: max_mib << 20,
+            json,
+        }),
+        #[cfg(feature = "mount")]
+        Command::Testvectors { dir, xorriso } => vectors::cmd_vectors(&dir, &xorriso),
+        Command::Completions { shell } => {
+            use clap::CommandFactory;
+            clap_complete::generate(
+                shell,
+                &mut Cli::command(),
+                "zisofs2",
+                &mut std::io::stdout(),
+            );
+            Ok(true)
+        }
+        Command::Man => {
+            use clap::CommandFactory;
+            clap_mangen::Man::new(Cli::command())
+                .render(&mut std::io::stdout())
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        }
         Command::Info { files, blocks } => tree::cmd_info(&files, blocks),
         Command::Iso {
             superblock,
@@ -309,6 +389,7 @@ fn run(cli: Cli) -> util::CliResult<bool> {
                     verbose,
                 })
             }
+            IsoCommand::Info { image, json } => extra::cmd_iso_info(&image, json, superblock),
             IsoCommand::Ls { image, path } => isocmd::cmd_ls(&image, &path, superblock),
             IsoCommand::Cat { image, path, raw } => isocmd::cmd_cat(&image, &path, raw, superblock),
             IsoCommand::Extract {

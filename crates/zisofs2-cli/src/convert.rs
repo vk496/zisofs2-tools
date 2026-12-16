@@ -668,7 +668,11 @@ fn run_xorriso(
 
 /// libisofs refuses algorithm id 6; the view shows id 4 and libisofs wrote
 /// a "ZD" entry. Both are changed back inside of the new image.
-fn restore_lzip(path: &Path, lzip: &HashSet<Vec<u8>>, superblock: Option<u64>) -> CliResult<()> {
+pub(crate) fn restore_lzip(
+    path: &Path,
+    lzip: &HashSet<Vec<u8>>,
+    superblock: Option<u64>,
+) -> CliResult<()> {
     let img = open_image(path, superblock.filter(|_| false))?;
     let mut patches: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut found = 0usize;

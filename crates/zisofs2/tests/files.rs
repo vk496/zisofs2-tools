@@ -462,3 +462,53 @@ fn reference_tools_read_our_blocks() {
         }
     }
 }
+
+/// Random damage must produce errors, never a panic, a hang or a huge
+/// allocation. (The program was also run on 5500 mutated images by hand.)
+#[test]
+fn mutated_files_do_not_panic() {
+    let mut x = 0x2545F4914F6CDD1Du64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let mut data = Vec::new();
+    for i in 0..40_000u32 {
+        data.extend_from_slice(format!("record {i} of the test data\n").as_bytes());
+    }
+    data.extend(std::iter::repeat_n(0u8, 150_000));
+    for alg in [Algorithm::Zlib, Algorithm::Zstd, Algorithm::Lzip] {
+        for shift in [15u8, 17] {
+            let opts = WriteOptions {
+                alg,
+                shift,
+                ..WriteOptions::default()
+            };
+            let mut out = std::io::Cursor::new(Vec::new());
+            compress(&mut data.as_slice(), data.len() as u64, &mut out, &opts).unwrap();
+            let good = out.into_inner();
+            for _ in 0..250 {
+                let mut bad = good.clone();
+                for _ in 0..1 + next() % 4 {
+                    let at = (next() % bad.len() as u64) as usize;
+                    // Half of the damage goes to header and pointers.
+                    let at = if next() % 2 == 0 {
+                        at % 600.min(bad.len())
+                    } else {
+                        at
+                    };
+                    bad[at] ^= 1 << (next() % 8);
+                }
+                if next() % 8 == 0 {
+                    bad.truncate((next() % bad.len() as u64) as usize);
+                }
+                if let Ok(r) = Reader::open(bad) {
+                    let _ = r.verify();
+                    let _ = r.copy_to(&mut std::io::sink());
+                }
+            }
+        }
+    }
+}

@@ -29,6 +29,11 @@ test which the specification demands from readers.
 | `zisofs2 iso extract IMAGE PATH DEST` | Extract a file or tree, `--raw` keeps files compressed |
 | `zisofs2 iso verify IMAGE` | Check every compressed file of an image |
 | `zisofs2 mount SOURCE MOUNTPOINT` | Mount a compressed tree or an image read-only through FUSE |
+| `zisofs2 iso info IMAGE` | Volume, boot setup (El Torito), how many files are compressed how; `--json` |
+| `zisofs2 iso convert IN.iso OUT.iso` | Write a copy of an image with other algorithm, block size or level, or none |
+| `zisofs2 bench PATH...` | Compare algorithms, block sizes and levels on your own data |
+| `zisofs2 testvectors DIR` | Write valid and damaged images for testing another reader |
+| `zisofs2 completions SHELL`, `zisofs2 man` | Shell completion script, manual page |
 
 `zisofs2 help` and `zisofs2 help COMMAND` show all options.
 
@@ -69,6 +74,46 @@ Options of `compress`:
 
 So use the default (zlib) unless all readers of the image are known.
 For images which Linux shall mount, use `--legacy` and `-zisofs by_magic=on`.
+
+## Converting an image
+
+    zisofs2 iso convert old.iso new.iso -a zstd -b 256k      # other algorithm
+    zisofs2 iso convert old.iso new.iso -a zlib --legacy     # for the Linux kernel of today
+    zisofs2 iso convert old.iso plain.iso -a none            # uncompress everything
+    zisofs2 iso convert old.iso new.iso -a lzip -n           # dry run: what would it save?
+
+The files are compressed again and xorriso builds the new image from a
+FUSE view of the old one, so no copy of the tree is written to disk (only
+the new compressed files, in a spool directory next to the output). Volume
+attributes, the El Torito boot setup, the hybrid MBR/GPT and appended
+partitions are carried over by xorriso. Afterwards the program checks that
+every file has the planned form and that its content equals the old
+content.
+
+Files which boot loaders read are not compressed unless `--compress-boot`:
+El Torito images, everything below `/boot`, `/isolinux`, `/syslinux`,
+`/EFI`, `/loader`, `/limine`, and files named `vmlinuz*`, `initrd*`,
+`initramfs*`, `*.efi`, `*.c32`, `ldlinux.*`, `memtest*`. More with
+`--exclude PATTERN` (a pattern with "/" is compared with the path), fewer with
+`--include PATTERN`. Files which have the wanted algorithm and block size
+already are kept as they are, unless `--level` or `--recompress` is given.
+
+What does not survive: hard links (each name becomes a file), device files,
+FIFOs, extended attributes and ACLs, UDF and HFS+ trees. The program says
+so when it meets them. It needs xorriso 1.5.4 or newer and FUSE.
+
+Which parameters pay off for your data is shown by `zisofs2 bench`.
+
+## Testing another reader
+
+    zisofs2 testvectors vectors/
+
+writes 38 small images and `MANIFEST.tsv`: valid files of every algorithm and
+block size, entries which a reader cannot use (rules N4 to N8), and damaged
+files (D2 to D7, D10). The manifest says for each `/data` whether the reader
+must deliver its content (with size and CRC-32), present the recorded bytes,
+or fail. The expectations come from this program and were checked with
+xorriso for the zlib images.
 
 ## Reading images
 
