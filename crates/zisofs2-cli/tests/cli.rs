@@ -481,3 +481,240 @@ fn damage_inside_an_image() {
         );
     }
 }
+
+fn have_fuse() -> bool {
+    let found = Path::new("/dev/fuse").exists()
+        && Command::new("fusermount3")
+            .arg("-V")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    if !found {
+        eprintln!("FUSE is not available, test skipped");
+    }
+    found
+}
+
+fn ls(image: &Path) -> String {
+    String::from_utf8_lossy(&ok(&["iso", "ls", s(image)]).stdout).into_owned()
+}
+
+/// The line of "iso ls" for one path.
+fn ls_line(listing: &str, path: &str) -> String {
+    listing
+        .lines()
+        .find(|l| l.ends_with(&format!(" {path}")) || l.contains(&format!(" {path} -> ")))
+        .unwrap_or_else(|| panic!("{path} not listed:\n{listing}"))
+        .to_string()
+}
+
+#[test]
+fn convert_between_formats() {
+    if !have_xorriso() || !have_fuse() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    make_tree(&src);
+    let zf = tmp.path().join("zf");
+    ok(&["compress", "-b", "64k", s(&src), s(&zf)]);
+    let mut current = tmp.path().join("0.iso");
+    xorriso(&[
+        "-outdev",
+        s(&current),
+        "-zisofs",
+        "by_magic=v2",
+        "-map",
+        s(&zf),
+        "/",
+    ]);
+    assert!(ls_line(&ls(&current), "/text.txt").contains("zlib/64k"));
+
+    let steps: [(&[&str], &str); 5] = [
+        (&["-a", "zstd", "-b", "256k"], "zstd/256k"),
+        (&["-a", "lzip", "-b", "64k"], "lzip/64k"),
+        (&["-a", "zlib", "--legacy", "-b", "32k"], "v1:zlib/32k"),
+        (&["-a", "zlib", "-b", "1m", "-l", "3"], "zlib/1m"),
+        (&["-a", "zstd", "-b", "128k", "-l", "3"], "zstd/128k"),
+    ];
+    for (n, (args, want)) in steps.iter().enumerate() {
+        let next = tmp.path().join(format!("{}.iso", n + 1));
+        let mut a = vec!["iso", "convert", s(&current), s(&next)];
+        a.extend_from_slice(args);
+        ok(&a);
+        let listing = ls(&next);
+        for file in ["/text.txt", "/sub/zeros", "/sub/deeper/mixed.dat"] {
+            assert!(ls_line(&listing, file).contains(want), "{want}: {listing}");
+        }
+        // Noise and tiny files stay as they are.
+        assert!(
+            ls_line(&listing, "/sub/noise.bin").contains(" - "),
+            "{listing}"
+        );
+        assert!(ls_line(&listing, "/small").contains(" - "));
+        assert!(ls_line(&listing, "/link").contains("-> sub/noise.bin"));
+        ok(&["iso", "verify", s(&next)]);
+        let out = tmp.path().join(format!("out{n}"));
+        ok(&["iso", "extract", s(&next), "/", s(&out)]);
+        assert_same_tree(&src, &out);
+        current = next;
+    }
+
+    // Uncompress everything.
+    let plain = tmp.path().join("plain.iso");
+    ok(&["iso", "convert", s(&current), s(&plain), "-a", "none"]);
+    assert!(!ls(&plain).contains("zlib") && !ls(&plain).contains("zstd"));
+    let out = tmp.path().join("plain_out");
+    ok(&["iso", "extract", s(&plain), "/", s(&out)]);
+    assert_same_tree(&src, &out);
+
+    // The output is not replaced without --overwrite.
+    let refused = zisofs2(&["iso", "convert", s(&current), s(&plain), "-a", "zlib"]);
+    assert_eq!(refused.status.code(), Some(2));
+    ok(&[
+        "iso",
+        "convert",
+        s(&current),
+        s(&plain),
+        "-a",
+        "zlib",
+        "--overwrite",
+    ]);
+    assert!(ls_line(&ls(&plain), "/text.txt").contains("zlib/128k"));
+
+    // A dry run writes nothing.
+    let dry = tmp.path().join("dry.iso");
+    let out = ok(&["iso", "convert", s(&current), s(&dry), "-a", "lzip", "-n"]);
+    assert!(!dry.exists());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("dry run"));
+    let leftovers: Vec<_> = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".zisofs2-convert")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "spool directory left behind");
+}
+
+#[test]
+fn convert_keeps_boot_files_and_attributes() {
+    if !have_xorriso() || !have_fuse() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir_all(src.join("boot")).unwrap();
+    fs::create_dir_all(src.join("data")).unwrap();
+    let text: Vec<u8> = (0..60_000u32)
+        .flat_map(|i| format!("line {i}\n").into_bytes())
+        .collect();
+    fs::write(src.join("boot/eltorito.img"), noise(30_000, 3)).unwrap();
+    fs::write(src.join("boot/vmlinuz"), &text).unwrap();
+    fs::write(src.join("boot/other.txt"), &text).unwrap();
+    fs::write(src.join("data/a.txt"), &text).unwrap();
+    fs::write(src.join("data/b.jpg"), &text).unwrap();
+    fs::write(src.join("data/ünï 'q' =x.txt"), &text).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(src.join("data/a.txt"), fs::Permissions::from_mode(0o750)).unwrap();
+    }
+    let zf = tmp.path().join("zf");
+    ok(&["compress", s(&src), s(&zf)]);
+    let img = tmp.path().join("in.iso");
+    xorriso(&[
+        "-outdev",
+        s(&img),
+        "-volid",
+        "KEEPME",
+        "-joliet",
+        "on",
+        "-zisofs",
+        "by_magic=v2",
+        "-map",
+        s(&zf),
+        "/",
+        "-boot_image",
+        "any",
+        "bin_path=/boot/eltorito.img",
+        "-boot_image",
+        "any",
+        "boot_info_table=on",
+    ]);
+    // The compressed boot files of the input are uncompressed again.
+    let out = tmp.path().join("out.iso");
+    ok(&[
+        "iso",
+        "convert",
+        s(&img),
+        s(&out),
+        "-a",
+        "zstd",
+        "--exclude",
+        "*.jpg",
+    ]);
+    let l = ls(&out);
+    assert!(ls_line(&l, "/boot/vmlinuz").contains(" - "), "{l}");
+    assert!(ls_line(&l, "/boot/other.txt").contains(" - "), "{l}");
+    assert!(ls_line(&l, "/data/b.jpg").contains(" - "), "{l}");
+    assert!(ls_line(&l, "/data/a.txt").contains("zstd/128k"), "{l}");
+    assert!(ls_line(&l, "/data/a.txt").starts_with("-rwxr-x---"), "{l}");
+    assert!(
+        ls_line(&l, "/data/ünï 'q' =x.txt").contains("zstd/128k"),
+        "{l}"
+    );
+    let boot = Command::new("xorriso")
+        .args([
+            "-indev",
+            s(&out),
+            "-report_el_torito",
+            "as_mkisofs",
+            "-pvd_info",
+        ])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&boot.stdout).into_owned() + &String::from_utf8_lossy(&boot.stderr);
+    assert!(text.contains("-b '/boot/eltorito.img'"), "{text}");
+    assert!(text.contains("-boot-info-table"), "{text}");
+    assert!(text.contains("KEEPME"), "{text}");
+    let extracted = tmp.path().join("ex");
+    ok(&["iso", "extract", s(&out), "/", s(&extracted)]);
+    for f in [
+        "boot/vmlinuz",
+        "boot/other.txt",
+        "data/a.txt",
+        "data/b.jpg",
+        "data/ünï 'q' =x.txt",
+    ] {
+        assert!(
+            fs::read(extracted.join(f)).unwrap() == text_of(&src, f),
+            "{f}"
+        );
+    }
+
+    // With --compress-boot the kernel goes the same way, the boot image
+    // (which is random data) still stays as it is.
+    let out2 = tmp.path().join("out2.iso");
+    ok(&[
+        "iso",
+        "convert",
+        s(&img),
+        s(&out2),
+        "-a",
+        "zlib",
+        "--compress-boot",
+        "--include",
+        "boot/*",
+    ]);
+    let l = ls(&out2);
+    assert!(ls_line(&l, "/boot/vmlinuz").contains("zlib/128k"), "{l}");
+    assert!(ls_line(&l, "/data/a.txt").contains(" - "), "{l}");
+    ok(&["iso", "verify", s(&out2)]);
+}
+
+fn text_of(root: &Path, rel: &str) -> Vec<u8> {
+    fs::read(root.join(rel)).unwrap()
+}

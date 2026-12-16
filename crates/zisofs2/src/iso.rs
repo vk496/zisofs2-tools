@@ -89,6 +89,9 @@ pub struct Node {
     pub extents: Vec<Extent>,
     /// State of transparent compression.
     pub compression: Compression,
+    /// Byte addresses in the image of the ZF or Z2 entries, one for each
+    /// File Section. Empty if there is none or if it cannot be located.
+    pub zf_at: Vec<u64>,
 }
 
 impl Node {
@@ -199,6 +202,24 @@ pub struct Image<S> {
     susp_skip: usize,
     volume_id: String,
     rock_ridge: bool,
+    joliet: bool,
+    boot_catalog: Option<u64>,
+    boot_images: Vec<BootImage>,
+}
+
+/// An entry of the El Torito boot catalog which points to a boot image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootImage {
+    /// Platform id of the entry's section: 0 BIOS, 0xEF UEFI.
+    pub platform: u8,
+    /// Boot media type: 0 no emulation, 1 to 3 floppy, 4 hard disk.
+    pub media: u8,
+    /// Whether the entry is marked bootable.
+    pub bootable: bool,
+    /// Block number where the image begins.
+    pub lba: u64,
+    /// Number of 512 byte sectors which the firmware loads.
+    pub sectors: u16,
 }
 
 fn both_u32(b: &[u8]) -> u32 {
@@ -252,7 +273,20 @@ struct Record<'a> {
     flags: u8,
     ident: &'a [u8],
     system_use: &'a [u8],
+    /// Offset of the System Use field within the record.
+    su_off: usize,
     date: &'a [u8],
+}
+
+/// Image address of byte `offset` of the content of a directory.
+fn dir_address(dir: &Node, mut offset: u64) -> Option<u64> {
+    for e in &dir.extents {
+        if offset < e.len {
+            return Some(e.start + offset);
+        }
+        offset -= e.len;
+    }
+    None
 }
 
 fn parse_record(rec: &[u8]) -> Result<Record<'_>> {
@@ -276,6 +310,7 @@ fn parse_record(rec: &[u8]) -> Result<Record<'_>> {
         flags: rec[25],
         ident: &rec[33..33 + len_fi],
         system_use: if su <= rec.len() { &rec[su..] } else { &[] },
+        su_off: su,
         date: &rec[18..25],
     })
 }
@@ -292,6 +327,10 @@ struct Susp {
     relocated: bool,
     /// Raw ZF and Z2 entries, complete with their 4 byte heads.
     zf: Vec<Vec<u8>>,
+    /// Addresses of those entries, if known.
+    zf_at: Vec<u64>,
+    /// Address of the entry which is being parsed, if known.
+    cur_abs: Option<u64>,
     sp_skip: Option<u8>,
     any_rr: bool,
     // State of SL assembly.
@@ -389,7 +428,12 @@ impl Susp {
                 self.any_rr = true;
                 self.relocated = true;
             }
-            b"ZF" | b"Z2" => self.zf.push(whole.to_vec()),
+            b"ZF" | b"Z2" => {
+                self.zf.push(whole.to_vec());
+                if let Some(a) = self.cur_abs {
+                    self.zf_at.push(a);
+                }
+            }
             b"RR" | b"PN" | b"PL" | b"ER" | b"ES" => self.any_rr = true,
             _ => {}
         }
@@ -478,6 +522,8 @@ impl<S: ReadAt> Image<S> {
         let src = Arc::new(src);
         let mut vd = [0u8; 2048];
         let mut found = None;
+        let mut joliet = false;
+        let mut boot_catalog = None;
         for i in 0..64u64 {
             let at = (superblock + i) * 2048;
             if at + 2048 > src.size() {
@@ -488,10 +534,12 @@ impl<S: ReadAt> Image<S> {
                 break;
             }
             match vd[0] {
-                1 => {
-                    found = Some(vd);
-                    break;
+                0 if vd[7..39].starts_with(b"EL TORITO SPECIFICATION") => {
+                    boot_catalog = Some(u64::from(both_u32(&vd[71..])));
                 }
+                1 if found.is_none() => found = Some(vd),
+                // Supplementary descriptor with a UCS-2 escape sequence.
+                2 if matches!(&vd[88..91], b"%/@" | b"%/C" | b"%/E") => joliet = true,
                 255 => break,
                 _ => {}
             }
@@ -521,6 +569,7 @@ impl<S: ReadAt> Image<S> {
                 len: u64::from(rec.data_len),
             }],
             compression: Compression::None,
+            zf_at: Vec::new(),
         };
         let mut image = Image {
             src,
@@ -529,7 +578,14 @@ impl<S: ReadAt> Image<S> {
             susp_skip: 0,
             volume_id,
             rock_ridge: false,
+            joliet,
+            boot_catalog,
+            boot_images: Vec::new(),
         };
+        if let Some(lba) = boot_catalog {
+            // A damaged catalog is not a reason to refuse the image.
+            image.boot_images = image.read_boot_catalog(lba).unwrap_or_default();
+        }
 
         // The "." record of the root directory may bear SP, which tells how
         // many bytes to skip in every System Use field, and PX of the root.
@@ -538,7 +594,7 @@ impl<S: ReadAt> Image<S> {
             let len = len as usize;
             if len >= 34 && len <= dir.len() {
                 let rec = parse_record(&dir[..len])?;
-                let susp = image.read_susp(rec.system_use, 0)?;
+                let susp = image.read_susp(rec.system_use, 0, None)?;
                 if let Some(skip) = susp.sp_skip {
                     image.susp_skip = skip as usize;
                 }
@@ -565,6 +621,62 @@ impl<S: ReadAt> Image<S> {
     /// True if the root directory bears SUSP or Rock Ridge entries.
     pub fn has_rock_ridge(&self) -> bool {
         self.rock_ridge
+    }
+
+    /// True if the image has a Joliet (UCS-2 names) directory tree.
+    pub fn has_joliet(&self) -> bool {
+        self.joliet
+    }
+
+    /// Block number of the El Torito boot catalog, if the image has one.
+    pub fn boot_catalog(&self) -> Option<u64> {
+        self.boot_catalog
+    }
+
+    /// The boot images which the El Torito boot catalog names.
+    pub fn boot_images(&self) -> &[BootImage] {
+        &self.boot_images
+    }
+
+    fn read_boot_catalog(&self, lba: u64) -> Result<Vec<BootImage>> {
+        let at = lba * 2048;
+        if at + 2048 > self.src.size() {
+            return Err(iso_err("the boot catalog lies beyond the end of the image"));
+        }
+        let mut cat = [0u8; 2048];
+        self.src.read_exact_at(&mut cat, at)?;
+        // Entry 0 is the validation entry (header id 1, key 0x55 0xAA).
+        if cat[0] != 1 || cat[30] != 0x55 || cat[31] != 0xAA {
+            return Err(iso_err("the boot catalog has no validation entry"));
+        }
+        let mut platform = cat[1];
+        let mut out = Vec::new();
+        let mut section_left = 1u32; // the initial/default entry
+        let mut i = 1;
+        while (i + 1) * 32 <= cat.len() {
+            let e = &cat[i * 32..(i + 1) * 32];
+            i += 1;
+            match e[0] {
+                0x90 | 0x91 => {
+                    platform = e[1];
+                    section_left = u32::from(u16::from_le_bytes([e[2], e[3]]));
+                    continue;
+                }
+                0x88 | 0x00 if section_left > 0 => {
+                    section_left -= 1;
+                    out.push(BootImage {
+                        platform,
+                        media: e[1] & 0x0F,
+                        bootable: e[0] == 0x88,
+                        sectors: u16::from_le_bytes([e[6], e[7]]),
+                        lba: u64::from(both_u32(&e[8..])),
+                    });
+                }
+                // Extension entries and unused space.
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// Logical block size.
@@ -599,9 +711,10 @@ impl<S: ReadAt> Image<S> {
     }
 
     /// Parses a System Use field and its continuation areas.
-    fn read_susp(&self, field: &[u8], skip: usize) -> Result<Susp> {
+    fn read_susp(&self, field: &[u8], skip: usize, field_abs: Option<u64>) -> Result<Susp> {
         let mut susp = Susp::default();
         let mut area: Vec<u8> = field.get(skip..).unwrap_or(&[]).to_vec();
+        let mut area_abs = field_abs.map(|a| a + skip as u64);
         let mut total = area.len();
         for _ in 0..=MAX_CE_HOPS {
             let mut next: Option<(u32, u32, u32)> = None;
@@ -613,6 +726,7 @@ impl<S: ReadAt> Image<S> {
                 }
                 let sig = [rest[0], rest[1]];
                 let whole = &rest[..len];
+                susp.cur_abs = area_abs.map(|a| a + (area.len() - rest.len()) as u64);
                 match &sig {
                     b"CE" if len >= 28 => {
                         next = Some((
@@ -644,6 +758,7 @@ impl<S: ReadAt> Image<S> {
             }
             area = vec![0u8; len as usize];
             self.src.read_exact_at(&mut area, at)?;
+            area_abs = Some(at);
         }
         Err(iso_err("too many System Use continuation areas"))
     }
@@ -669,12 +784,14 @@ impl<S: ReadAt> Image<S> {
             if at + len > bytes.len() {
                 return Err(iso_err("a directory record reaches beyond its directory"));
             }
+            let rec_start = at;
             let rec = parse_record(&bytes[at..at + len])?;
             at += len;
             if rec.ident == [0] || rec.ident == [1] {
                 continue;
             }
-            let susp = self.read_susp(rec.system_use, self.susp_skip)?;
+            let field_abs = dir_address(dir, (rec_start + rec.su_off) as u64);
+            let susp = self.read_susp(rec.system_use, self.susp_skip, field_abs)?;
             if susp.relocated {
                 // The directory shows up where its CL entry is.
                 continue;
@@ -690,6 +807,7 @@ impl<S: ReadAt> Image<S> {
                         .last_mut()
                         .expect("a multi-section file has a first record");
                     node.extents.push(extent);
+                    node.zf_at.extend_from_slice(&susp.zf_at);
                     if susp.zf != zf {
                         node.compression = Compression::Unusable {
                             rule: "N2",
@@ -735,6 +853,7 @@ impl<S: ReadAt> Image<S> {
                 mtime: susp.mtime.or_else(|| time_7(rec.date)),
                 extents: vec![extent],
                 compression: Compression::None,
+                zf_at: susp.zf_at.clone(),
             };
 
             if let Some(lba) = susp.child_link {

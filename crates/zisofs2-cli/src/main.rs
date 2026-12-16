@@ -1,11 +1,16 @@
 //! zisofs2: command line tool for zisofs2 compressed files, directory trees
 //! and ISO 9660 images.
 
+#[cfg(feature = "mount")]
+mod convert;
+mod glob;
 mod isocmd;
 #[cfg(feature = "mount")]
 mod mount;
 mod tree;
 mod util;
+#[cfg(feature = "mount")]
+mod view;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -116,8 +121,92 @@ enum Command {
     },
 }
 
+#[cfg(feature = "mount")]
+#[derive(Clone, Copy, ValueEnum)]
+enum ConvAlg {
+    /// Uncompress every file.
+    None,
+    Zlib,
+    Zstd,
+    Lzip,
+}
+
+#[cfg(feature = "mount")]
+#[derive(Args)]
+struct ConvertArgs {
+    /// The image to read.
+    input: PathBuf,
+    /// The new image.
+    output: PathBuf,
+    /// Algorithm of the new image; "none" uncompresses everything.
+    #[arg(short, long, value_enum, default_value = "zlib")]
+    algorithm: ConvAlg,
+    /// Block size: 32k, 64k, 128k, 256k, 512k, 1m.
+    #[arg(short, long, default_value = "128k", value_parser = util::parse_block_size)]
+    block_size: u8,
+    /// Compression level: zlib 1-12 (default 9), zstd 1-22 (19), lzip 0-9 (6).
+    /// Files which have the wanted algorithm and block size are else kept.
+    #[arg(short, long)]
+    level: Option<u32>,
+    /// Write zisofs version 1: zlib, blocks up to 128k, files below 4 GiB.
+    /// This is what the Linux kernel can read today.
+    #[arg(long)]
+    legacy: bool,
+    /// Do not record the check value of header and block pointers.
+    #[arg(long)]
+    no_header_check: bool,
+    /// Compress files again even if they have the wanted format already.
+    #[arg(long)]
+    recompress: bool,
+    /// Compress only files which are compressed in the old image; the others
+    /// stay as they are.
+    #[arg(long)]
+    only_compressed: bool,
+    /// Compress every file, even if that saves no 2048 byte block.
+    #[arg(short, long)]
+    force: bool,
+    /// Leave matching files uncompressed. A pattern with "/" is compared
+    /// with the path ("/docs/*.txt"), one without with the file name
+    /// ("*.jpg"). May be given several times.
+    #[arg(long = "exclude", value_name = "PATTERN")]
+    excludes: Vec<String>,
+    /// Compress only matching files.
+    #[arg(long = "include", value_name = "PATTERN")]
+    includes: Vec<String>,
+    /// Also compress boot images, kernels, initrds and files below /boot,
+    /// /isolinux, /EFI and the like, which are left alone by default because
+    /// boot loaders cannot read zisofs.
+    #[arg(long)]
+    compress_boot: bool,
+    /// Where the compressed files are kept until the image is written.
+    /// Default: next to the output. Needs about as much space as the new
+    /// compressed files.
+    #[arg(long, value_name = "DIR")]
+    spool_dir: Option<PathBuf>,
+    /// Compress to find out the result, write nothing.
+    #[arg(short = 'n', long)]
+    dry_run: bool,
+    /// Replace an existing output file.
+    #[arg(short, long)]
+    overwrite: bool,
+    /// Do not compare the content of the new image with the old one.
+    #[arg(long)]
+    no_verify: bool,
+    /// The xorriso program.
+    #[arg(long, default_value = "xorriso", value_name = "PROGRAM")]
+    xorriso: String,
+    /// An additional argument for xorriso, put before the final -commit
+    /// (e.g. --xorriso-arg=-volid --xorriso-arg=NAME). May be repeated.
+    #[arg(long = "xorriso-arg", value_name = "ARG", allow_hyphen_values = true)]
+    xorriso_args: Vec<String>,
+}
+
 #[derive(Subcommand)]
 enum IsoCommand {
+    /// Write a copy of an image with other compression: other algorithm,
+    /// block size or level, or none. Needs xorriso and FUSE.
+    #[cfg(feature = "mount")]
+    Convert(ConvertArgs),
     /// List files with their compression state.
     Ls {
         image: PathBuf,
@@ -183,6 +272,43 @@ fn run(cli: Cli) -> util::CliResult<bool> {
             superblock,
             command,
         } => match command {
+            #[cfg(feature = "mount")]
+            IsoCommand::Convert(a) => {
+                let target = match a.algorithm {
+                    ConvAlg::None => None,
+                    alg => Some(WriteOptions {
+                        version: if a.legacy { Version::V1 } else { Version::V2 },
+                        alg: match alg {
+                            ConvAlg::Zstd => Algorithm::Zstd,
+                            ConvAlg::Lzip => Algorithm::Lzip,
+                            _ => Algorithm::Zlib,
+                        },
+                        shift: a.block_size,
+                        level: a.level,
+                        header_check: !a.no_header_check,
+                    }),
+                };
+                convert::cmd_convert(&convert::ConvertJob {
+                    input: a.input,
+                    output: a.output,
+                    superblock,
+                    target,
+                    level_given: a.level.is_some(),
+                    recompress: a.recompress,
+                    only_compressed: a.only_compressed,
+                    force: a.force,
+                    excludes: a.excludes,
+                    includes: a.includes,
+                    compress_boot: a.compress_boot,
+                    spool_dir: a.spool_dir,
+                    dry_run: a.dry_run,
+                    overwrite: a.overwrite,
+                    verify: !a.no_verify,
+                    xorriso: a.xorriso,
+                    xorriso_args: a.xorriso_args,
+                    verbose,
+                })
+            }
             IsoCommand::Ls { image, path } => isocmd::cmd_ls(&image, &path, superblock),
             IsoCommand::Cat { image, path, raw } => isocmd::cmd_cat(&image, &path, raw, superblock),
             IsoCommand::Extract {

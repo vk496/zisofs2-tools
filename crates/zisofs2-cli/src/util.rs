@@ -128,6 +128,61 @@ pub fn create_dir_safely(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Presents a [`zisofs2::ReadAt`] as a sequential reader.
+pub struct ReadAtReader<'a, T: zisofs2::ReadAt + ?Sized> {
+    src: &'a T,
+    pos: u64,
+}
+
+impl<'a, T: zisofs2::ReadAt + ?Sized> ReadAtReader<'a, T> {
+    pub fn new(src: &'a T) -> Self {
+        ReadAtReader { src, pos: 0 }
+    }
+}
+
+impl<T: zisofs2::ReadAt + ?Sized> io::Read for ReadAtReader<'_, T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.src.read_at(buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+/// A sink which counts what is written and seeks like a file.
+#[derive(Default)]
+pub struct NullSeek {
+    pos: u64,
+    len: u64,
+}
+
+impl NullSeek {
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+impl Write for NullSeek {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.pos += buf.len() as u64;
+        self.len = self.len.max(self.pos);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for NullSeek {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            io::SeekFrom::Start(p) => p,
+            io::SeekFrom::Current(d) => self.pos.saturating_add_signed(d),
+            io::SeekFrom::End(d) => self.len.saturating_add_signed(d),
+        };
+        Ok(self.pos)
+    }
+}
+
 /// Writes blocks to a file and leaves holes where blocks consist of zeros.
 pub struct SparseWriter<'a> {
     file: &'a mut File,
