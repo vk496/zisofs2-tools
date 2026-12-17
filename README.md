@@ -1,158 +1,202 @@
 # zisofs2-tools
 
-zisofs2 is transparent compression for data files in ISO 9660 filesystems
-(CD, DVD, BD images). It extends zisofs by H. Peter Anvin:
+[![CI](https://github.com/vk496/zisofs2-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/vk496/zisofs2-tools/actions/workflows/ci.yml)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-- files of 4 GiB and more,
-- block sizes up to 1 MiB,
-- more than one compression algorithm: zlib (required for every reader),
-  Zstandard and lzip (optional).
+Compress, inspect, convert and mount ISO 9660 images with transparent file compression.
 
-The format is described in [zisofs2_format.txt](zisofs2_format.txt)
-(Revision 2.1, draft) and its predecessor in
-[zisofs_format.txt](zisofs_format.txt).
+zisofs2 is the successor of H. Peter Anvin's zisofs. It lifts three limits of the old format:
 
-This repository holds that specification and `zisofs2`, a program and
-Rust library which implement it completely: writer, reader, and every
-test which the specification demands from readers.
+- Files can be 4 GiB and larger.
+- Blocks can be up to 1 MiB, where zisofs stopped at 128 KiB.
+- The algorithm is recorded per file. zlib is required of every reader; Zstandard and lzip are optional.
 
-## What the program does
+This repository holds the format specification and `zisofs2`, a command line program and Rust library that implement it: writer, reader, and every check the specification demands from a reader. The specification is [zisofs2_format.txt](zisofs2_format.txt) (revision 2.1, draft); the format it extends is described in [zisofs_format.txt](zisofs_format.txt).
 
-| Command | Purpose |
-|---|---|
-| `zisofs2 compress IN OUT` | Compress a file, or a directory tree which xorriso can then put into an image |
-| `zisofs2 extract IN OUT` | Uncompress a file (`-` for standard output) or a tree |
-| `zisofs2 verify PATH...` | Check files or trees against the specification, naming the violated rule |
-| `zisofs2 info FILE...` | Show header fields, `--blocks` lists the block table |
-| `zisofs2 iso ls IMAGE [PATH]` | List an ISO image with the compression state of each file |
-| `zisofs2 iso cat IMAGE PATH` | Write one file of an image to standard output |
-| `zisofs2 iso extract IMAGE PATH DEST` | Extract a file or tree, `--raw` keeps files compressed |
-| `zisofs2 iso verify IMAGE` | Check every compressed file of an image |
-| `zisofs2 mount SOURCE MOUNTPOINT` | Mount a compressed tree or an image read-only through FUSE |
-| `zisofs2 iso info IMAGE` | Volume, boot setup (El Torito), how many files are compressed how; `--json` |
-| `zisofs2 iso convert IN.iso OUT.iso` | Write a copy of an image with other algorithm, block size or level, or none |
-| `zisofs2 bench PATH...` | Compare algorithms, block sizes and levels on your own data |
-| `zisofs2 testvectors DIR` | Write valid and damaged images for testing another reader |
-| `zisofs2 completions SHELL`, `zisofs2 man` | Shell completion script, manual page |
+## A short session
 
-`zisofs2 help` and `zisofs2 help COMMAND` show all options.
+```console
+$ zisofs2 compress tree/ tree.zf/
+1 files compressed, 1 copied unchanged, 0 skipped, 0 failed; 2.4 MiB -> 363.0 KiB (14.7%)
+
+$ xorriso -outdev demo.iso -zisofs by_magic=v2 -map tree.zf/ /
+
+$ zisofs2 iso ls demo.iso
+mode                size      recorded zisofs     name
+drwxr-xr-x          2048          2048 -          /
+-rw-r--r--       2228894         71663 zlib/128k  /log.txt
+-rw-r--r--        300000        300000 -          /random.bin
+
+$ zisofs2 iso info demo.iso
+volume id      ISOIMAGE
+image size     832.0 KiB (851968 bytes)
+rock ridge     yes   joliet no
+el torito      none
+objects        0 directories, 0 symbolic links, 0 special files
+plain files    1 (293.0 KiB)
+zisofs files   format           files        stored     uncompressed   ratio
+               zlib/128k            1      70.0 KiB          2.1 MiB   3.2%
+               total                1      70.0 KiB          2.1 MiB   3.2%
+```
+
+`random.bin` is random data. It did not shrink, so it is stored as it was.
 
 ## Building
 
-A Rust toolchain (1.85 or newer) and a C compiler are needed. The
-compression libraries (libdeflate, libzstd, liblzma) are compiled from
-bundled sources and linked statically.
+You need a Rust toolchain (1.85 or newer) and a C compiler. The compression libraries (libdeflate, libzstd, liblzma) are built from bundled sources and linked statically.
 
-    cargo build --release
-    ./target/release/zisofs2 --version
+```sh
+cargo build --release
+./target/release/zisofs2 --version
+```
 
-`zisofs2 mount` needs `fusermount3` at run time. Build without it by
-`cargo build --release --no-default-features`.
+`zisofs2 mount` needs `fusermount3` at run time. To build without mount support:
 
-## Making a compressed ISO image
+```sh
+cargo build --release --no-default-features
+```
 
-    zisofs2 compress my_tree/ my_tree.zf/
-    xorriso -outdev image.iso -zisofs by_magic=v2 -map my_tree.zf/ /
+## Commands
 
-A file is stored compressed only if that saves at least one 2048 byte
-block of the image. Others are copied unchanged.
+`zisofs2 help` and `zisofs2 help COMMAND` list every option.
+
+**Files and trees**
+
+| Command | What it does |
+|---|---|
+| `compress IN OUT` | Compress a file, or a directory tree that xorriso can then put into an image |
+| `extract IN OUT` | Uncompress a file (`-` writes to standard output) or a tree |
+| `verify PATH...` | Check files or trees against the specification and name the rule that is broken |
+| `info FILE...` | Show the header fields; `--blocks` lists the block table |
+| `bench PATH...` | Compare algorithms, block sizes and levels on your own data |
+
+**Images**
+
+| Command | What it does |
+|---|---|
+| `iso ls IMAGE [PATH]` | List an image with the compression state of each file |
+| `iso info IMAGE` | Volume, El Torito boot setup, how many files are compressed and how; `--json` |
+| `iso cat IMAGE PATH` | Write one file of an image to standard output |
+| `iso extract IMAGE PATH DEST` | Extract a file or tree; `--raw` keeps files compressed |
+| `iso verify IMAGE` | Check every compressed file of an image |
+| `iso convert IN.iso OUT.iso` | Write a copy with another algorithm, block size or level, or none |
+| `mount SOURCE MOUNTPOINT` | Mount a compressed tree or an image read-only through FUSE |
+
+**Development**
+
+| Command | What it does |
+|---|---|
+| `testvectors DIR` | Write valid and damaged images for testing another reader |
+| `completions SHELL` | Print a shell completion script |
+| `man` | Print the manual page |
+
+## Making a compressed image
+
+```sh
+zisofs2 compress my_tree/ my_tree.zf/
+xorriso -outdev image.iso -zisofs by_magic=v2 -map my_tree.zf/ /
+```
+
+A file is stored compressed only if that saves at least one 2048-byte block of the image. All others are copied unchanged.
 
 Options of `compress`:
 
-    -a zlib|zstd|lzip      algorithm (default zlib)
-    -b 32k ... 1m          block size (default 128k)
-    -l N                   level: zlib 1-12 (9), zstd 1-22 (19), lzip 0-9 (6)
-    --legacy               zisofs version 1 (zlib, up to 128k, below 4 GiB)
+```text
+-a zlib|zstd|lzip      algorithm (default zlib)
+-b 32k ... 1m          block size (default 128k)
+-l N                   level: zlib 1-12 (9), zstd 1-22 (19), lzip 0-9 (6)
+--legacy               zisofs version 1 (zlib, up to 128k, below 4 GiB)
+```
 
-**Who can read what** (December 2026):
+### Who can read what
+
+State of December 2026.
 
 | | zlib | Zstandard | lzip |
 |---|---|---|---|
 | `zisofs2` (this program) | yes | yes | yes |
-| xorriso / libisofs 1.5.4 to 1.5.8 | yes | no: file appears compressed | no: import of the tree fails |
+| xorriso / libisofs 1.5.4 to 1.5.8 | yes | no: the file appears compressed | no: import of the tree fails |
 | Linux kernel | version 1 only | no | no |
 
-So use the default (zlib) unless all readers of the image are known.
-For images which Linux shall mount, use `--legacy` and `-zisofs by_magic=on`.
+Use the default (zlib) unless you know every reader of the image. For images that Linux has to mount, use `--legacy` together with `-zisofs by_magic=on` in xorriso.
+
+`zisofs2 bench` shows which parameters pay off for your data. On 2.1 MiB of repetitive text it reports:
+
+```text
+algo    block level         stored   ratio   compress decompress
+zlib     128k     9          71663    3.2%     325 M/s     886 M/s
+zstd     128k    19          31540    1.4%      19 M/s     858 M/s
+zstd       1m    19          24913    1.1%       3 M/s    2214 M/s
+lzip     256k     6          16593    0.7%      19 M/s    1012 M/s
+```
+
+The speeds depend on the machine, and the table shows four of the twelve rows.
 
 ## Converting an image
 
-    zisofs2 iso convert old.iso new.iso -a zstd -b 256k      # other algorithm
-    zisofs2 iso convert old.iso new.iso -a zlib --legacy     # for the Linux kernel of today
-    zisofs2 iso convert old.iso plain.iso -a none            # uncompress everything
-    zisofs2 iso convert old.iso new.iso -a lzip -n           # dry run: what would it save?
+```sh
+zisofs2 iso convert old.iso new.iso -a zstd -b 256k      # other algorithm
+zisofs2 iso convert old.iso new.iso -a zlib --legacy     # for the Linux kernel of today
+zisofs2 iso convert old.iso plain.iso -a none            # uncompress everything
+zisofs2 iso convert old.iso new.iso -a lzip -n           # dry run: what would it save?
+```
 
-The files are compressed again and xorriso builds the new image from a
-FUSE view of the old one, so no copy of the tree is written to disk (only
-the new compressed files, in a spool directory next to the output). Volume
-attributes, the El Torito boot setup, the hybrid MBR/GPT and appended
-partitions are carried over by xorriso. Afterwards the program checks that
-every file has the planned form and that its content equals the old
-content.
+The files are compressed again, and xorriso builds the new image from a FUSE view of the old one. No copy of the tree is written to disk, only the newly compressed files, in a spool directory next to the output. xorriso carries over the volume attributes, the El Torito boot setup, the hybrid MBR/GPT and appended partitions. Afterwards the program checks that every file has the planned form and that its content equals the old content.
 
-Files which boot loaders read are not compressed unless `--compress-boot`:
-El Torito images, everything below `/boot`, `/isolinux`, `/syslinux`,
-`/EFI`, `/loader`, `/limine`, and files named `vmlinuz*`, `initrd*`,
-`initramfs*`, `*.efi`, `*.c32`, `ldlinux.*`, `memtest*`. More with
-`--exclude PATTERN` (a pattern with "/" is compared with the path), fewer with
-`--include PATTERN`. Files which have the wanted algorithm and block size
-already are kept as they are, unless `--level` or `--recompress` is given.
+Files that boot loaders read stay uncompressed unless you pass `--compress-boot`:
 
-What does not survive: hard links (each name becomes a file), device files,
-FIFOs, extended attributes and ACLs, UDF and HFS+ trees. The program says
-so when it meets them. It needs xorriso 1.5.4 or newer and FUSE.
+- El Torito images
+- everything below `/boot`, `/isolinux`, `/syslinux`, `/EFI`, `/loader` and `/limine`
+- files named `vmlinuz*`, `initrd*`, `initramfs*`, `*.efi`, `*.c32`, `ldlinux.*` and `memtest*`
 
-Which parameters pay off for your data is shown by `zisofs2 bench`.
+`--exclude PATTERN` adds to this list (a pattern containing "/" is compared with the whole path) and `--include PATTERN` removes from it. A file that already has the wanted algorithm and block size is kept as it is, unless `--level` or `--recompress` is given.
 
-## Testing another reader
-
-    zisofs2 testvectors vectors/
-
-writes 38 small images and `MANIFEST.tsv`: valid files of every algorithm and
-block size, entries which a reader cannot use (rules N4 to N8), and damaged
-files (D2 to D7, D10). The manifest says for each `/data` whether the reader
-must deliver its content (with size and CRC-32), present the recorded bytes,
-or fail. The expectations come from this program and were checked with
-xorriso for the zlib images.
+Not carried over: hard links (each name becomes its own file), device files, FIFOs, extended attributes and ACLs, UDF and HFS+ trees. The program says so when it meets them. It needs xorriso 1.5.4 or newer and FUSE.
 
 ## Reading images
 
-    zisofs2 iso ls image.iso
-    zisofs2 iso verify image.iso
-    zisofs2 iso extract image.iso / out_dir/
-    mkdir mnt && zisofs2 mount image.iso mnt      # Ctrl-C or fusermount3 -u mnt
+```sh
+zisofs2 iso ls image.iso
+zisofs2 iso verify image.iso
+zisofs2 iso extract image.iso / out_dir/
+mkdir mnt && zisofs2 mount image.iso mnt      # stop with Ctrl-C or fusermount3 -u mnt
+```
 
-The image reader understands Rock Ridge names, attributes, symbolic
-links, relocated directories, files with several extents (4 GiB and
-more) and both zisofs versions. `--superblock N` selects an older
-session of a multi-session image.
+The image reader understands Rock Ridge names and attributes, symbolic links, relocated directories, files with several extents (4 GiB and more) and both zisofs versions. `--superblock N` selects an older session of a multi-session image.
 
-A file whose ZF entry this program cannot use (for example an algorithm
-without specification) is presented as it is recorded, with a warning.
-A file with valid entry but damaged content yields an error and never
-its raw bytes. This is the behaviour which the specification demands.
+If the ZF entry of a file cannot be used, for example because it names an algorithm without a specification, the file is presented as recorded and a warning is printed. A file with a valid entry but damaged content produces an error and never its raw bytes. The specification demands both behaviours.
+
+## Testing another reader
+
+```sh
+zisofs2 testvectors vectors/
+```
+
+This writes 38 small images and `MANIFEST.tsv`. The images contain valid files of every algorithm and block size, entries that a reader cannot use (rules N4 to N8) and damaged files (D2 to D7, D10). For each `/data` the manifest says whether the reader must deliver its content (with size and CRC-32), present the recorded bytes, or fail. The expectations come from this program; the zlib images were also checked against xorriso.
 
 ## Exit status
 
-0: success. 1: at least one file failed (damaged, not readable).
-2: the command could not be carried out at all.
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | at least one file failed (damaged or unreadable) |
+| 2 | the command could not be carried out at all |
 
-## Tests
+## Development
 
-    cargo test --release
+```sh
+cargo test --release
+```
 
-The tests use `xorriso`, `lzip`, `zstd` and `python3` to check
-interoperability if these programs are installed, and skip those parts
-otherwise.
+The tests check interoperability with `xorriso`, `lzip`, `zstd` and `python3` where they are installed and skip those parts otherwise. CI also runs `cargo fmt --check` and `cargo clippy -- -D warnings`.
 
-## Layout
+| Path | Content |
+|---|---|
+| `crates/zisofs2` | the library: format, codecs, reader, writer, ISO 9660 reader |
+| `crates/zisofs2-cli` | the program |
+| `docs/` | design notes |
 
-- `crates/zisofs2`: the library (format, codecs, reader, writer, ISO 9660 reader)
-- `crates/zisofs2-cli`: the program
-- `docs/`: design notes
-
-The former Python program `mkzftree2` was a proof of concept. It is
-gone from the tree and available in the git history.
+The Python program `mkzftree2`, an earlier proof of concept, was removed from the tree and is still in the git history.
 
 ## License
 
