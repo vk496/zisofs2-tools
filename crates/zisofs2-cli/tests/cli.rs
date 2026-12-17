@@ -483,7 +483,9 @@ fn damage_inside_an_image() {
 }
 
 fn have_fuse() -> bool {
-    let found = Path::new("/dev/fuse").exists()
+    // convert and mount exist only with the "mount" feature.
+    let found = cfg!(feature = "mount")
+        && Path::new("/dev/fuse").exists()
         && Command::new("fusermount3")
             .arg("-V")
             .output()
@@ -617,6 +619,7 @@ fn convert_keeps_boot_files_and_attributes() {
     fs::write(src.join("data/a.txt"), &text).unwrap();
     fs::write(src.join("data/b.jpg"), &text).unwrap();
     fs::write(src.join("data/ünï 'q' =x.txt"), &text).unwrap();
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(src.join("data/a.txt"), fs::Permissions::from_mode(0o750)).unwrap();

@@ -3,7 +3,7 @@
 //! damaged in one defined way; MANIFEST.tsv says what a conforming reader
 //! must do with it.
 
-use crate::convert::restore_lzip;
+use crate::extra::restore_lzip;
 use crate::isocmd::open_image;
 use crate::util::*;
 use std::collections::HashSet;

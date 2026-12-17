@@ -129,17 +129,20 @@ pub fn create_dir_safely(path: &Path) -> io::Result<()> {
 }
 
 /// Presents a [`zisofs2::ReadAt`] as a sequential reader.
+#[cfg(feature = "mount")]
 pub struct ReadAtReader<'a, T: zisofs2::ReadAt + ?Sized> {
     src: &'a T,
     pos: u64,
 }
 
+#[cfg(feature = "mount")]
 impl<'a, T: zisofs2::ReadAt + ?Sized> ReadAtReader<'a, T> {
     pub fn new(src: &'a T) -> Self {
         ReadAtReader { src, pos: 0 }
     }
 }
 
+#[cfg(feature = "mount")]
 impl<T: zisofs2::ReadAt + ?Sized> io::Read for ReadAtReader<'_, T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.src.read_at(buf, self.pos)?;
@@ -149,18 +152,21 @@ impl<T: zisofs2::ReadAt + ?Sized> io::Read for ReadAtReader<'_, T> {
 }
 
 /// A sink which counts what is written and seeks like a file.
+#[cfg(feature = "mount")]
 #[derive(Default)]
 pub struct NullSeek {
     pos: u64,
     len: u64,
 }
 
+#[cfg(feature = "mount")]
 impl NullSeek {
     pub fn len(&self) -> u64 {
         self.len
     }
 }
 
+#[cfg(feature = "mount")]
 impl Write for NullSeek {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.pos += buf.len() as u64;
@@ -172,6 +178,7 @@ impl Write for NullSeek {
     }
 }
 
+#[cfg(feature = "mount")]
 impl Seek for NullSeek {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
         self.pos = match to {

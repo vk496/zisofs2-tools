@@ -4,13 +4,13 @@
 #[cfg(feature = "mount")]
 mod convert;
 mod extra;
+#[cfg(feature = "mount")]
 mod glob;
 mod isocmd;
 #[cfg(feature = "mount")]
 mod mount;
 mod tree;
 mod util;
-#[cfg(feature = "mount")]
 mod vectors;
 #[cfg(feature = "mount")]
 mod view;
@@ -122,7 +122,6 @@ enum Command {
         json: bool,
     },
     /// Write a corpus of valid and damaged images for testing other readers.
-    #[cfg(feature = "mount")]
     Testvectors {
         /// Directory to fill.
         dir: PathBuf,
@@ -328,7 +327,6 @@ fn run(cli: Cli) -> util::CliResult<bool> {
             max_bytes: max_mib << 20,
             json,
         }),
-        #[cfg(feature = "mount")]
         Command::Testvectors { dir, xorriso } => vectors::cmd_vectors(&dir, &xorriso),
         Command::Completions { shell } => {
             use clap::CommandFactory;
