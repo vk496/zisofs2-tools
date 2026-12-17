@@ -43,14 +43,25 @@ zisofs files   format           files        stored     uncompressed   ratio
 
 ## Installation
 
-Each [release](https://github.com/vk496/zisofs2-tools/releases) has statically linked Linux binaries for x86_64 and aarch64. They need no libraries and run on any distribution. Each archive holds the program, a manual page, shell completions and the specification.
+Each [release](https://github.com/vk496/zisofs2-tools/releases) has one archive per platform. Every archive holds the program, a manual page, shell completions and the specification.
+
+| Platform | Archive | Commands |
+|---|---|---|
+| Linux x86_64, aarch64 | `.tar.gz`, statically linked (musl), runs on any distribution | all |
+| FreeBSD 14, x86_64 | `.tar.gz` | all but `mount` and `iso convert` |
+| macOS, Apple silicon and Intel | `.tar.gz` | all but `mount` and `iso convert` |
+| Windows, x86_64 and ARM64 | `.zip` | all but `mount` and `iso convert` |
+
+`mount` and `iso convert` need FUSE and are part of the Linux builds only. `testvectors` and `iso convert` call `xorriso`, which has to be installed.
 
 ```sh
 tar xzf zisofs2-v0.1.0-linux-x86_64.tar.gz
 sudo install -m 755 zisofs2-v0.1.0-linux-x86_64/zisofs2 /usr/local/bin/
 ```
 
-`mount` calls `fusermount3` from the FUSE 3 package. Everything else works without it.
+The macOS and Windows programs are not signed. macOS may refuse to start a downloaded copy until you run `xattr -d com.apple.quarantine zisofs2`; Windows SmartScreen asks for confirmation on the first start.
+
+On Linux, `mount` calls `fusermount3` from the FUSE 3 package. Everything else works without it.
 
 ## Building
 
@@ -61,7 +72,7 @@ cargo build --release
 ./target/release/zisofs2 --version
 ```
 
-`zisofs2 mount` needs `fusermount3` at run time. To build without mount support:
+`zisofs2 mount` needs `fusermount3` at run time. To build without mount and convert, as is done for Windows, macOS and FreeBSD:
 
 ```sh
 cargo build --release --no-default-features
