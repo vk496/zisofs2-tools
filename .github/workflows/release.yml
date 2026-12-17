@@ -8,55 +8,20 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: build (${{ matrix.arch }})
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-    runs-on: ${{ matrix.runner }}
-    env:
-      CC_x86_64_unknown_linux_musl: musl-gcc
-      CC_aarch64_unknown_linux_musl: musl-gcc
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Packages
-        run: sudo apt-get update && sudo apt-get install -y musl-tools xorriso lzip zstd fuse3
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - name: Tag matches the crate version
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print([p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="zisofs2-cli"][0])')
           test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME, crate $version"; exit 1; }
-      - run: cargo test --release --target ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
-      - name: Check that the binary is static
-        run: |
-          bin=target/${{ matrix.target }}/release/zisofs2
-          file "$bin" | tee /dev/stderr | grep -q 'static'
-          ldd "$bin" 2>&1 | grep -Eq 'statically linked|not a dynamic executable'
-      - name: Pack
-        run: |
-          name=zisofs2-$GITHUB_REF_NAME-linux-${{ matrix.arch }}
-          bin=target/${{ matrix.target }}/release/zisofs2
-          mkdir -p "$name/completions" dist
-          strip "$bin" || true
-          cp "$bin" "$name/"
-          "$bin" man > "$name/zisofs2.1"
-          for sh in bash zsh fish; do "$bin" completions $sh > "$name/completions/zisofs2.$sh"; done
-          cp README.md LICENSE zisofs2_format.txt zisofs_format.txt "$name/"
-          tar czf "dist/$name.tar.gz" "$name"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: zisofs2-${{ matrix.arch }}
-          path: dist/*.tar.gz
+
+  build:
+    needs: check
+    uses: ./.github/workflows/build.yml
+    with:
+      label: ${{ github.ref_name }}
 
   release:
     needs: build
@@ -67,7 +32,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checksums
-        run: cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,128 @@
+name: Build
+
+# Builds the program for every supported platform, runs the tests and uploads
+# one archive per platform. Called by CI and by the release workflow.
+
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: Name part of the archives, for example a tag. Default is the short commit id.
+        type: string
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            test: true
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            test: true
+          - name: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            flags: --no-default-features
+            test: true
+            zip: true
+          - name: windows-aarch64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            flags: --no-default-features
+            test: true
+            zip: true
+          - name: macos-aarch64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            flags: --no-default-features
+            test: true
+          - name: macos-x86_64
+            runner: macos-latest
+            target: x86_64-apple-darwin
+            flags: --no-default-features
+            test: false
+    env:
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+      # libdeflate includes <stdatomic.h>, which MSVC offers only in C11 mode.
+      CFLAGS: ${{ contains(matrix.target, 'windows') && '/std:c11 /experimental:c11atomics' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name of the archive
+        shell: bash
+        run: echo "ARCHIVE=zisofs2-${{ inputs.label || '' }}" | sed "s/-\$/-$(git rev-parse --short HEAD)/" >> "$GITHUB_ENV"
+      - name: Packages (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools xorriso lzip zstd fuse3
+      - name: Packages (macOS)
+        if: runner.os == 'macOS'
+        run: brew install xorriso lzip zstd || true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Test
+        if: matrix.test
+        run: cargo test --release --target ${{ matrix.target }} ${{ matrix.flags }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} ${{ matrix.flags }}
+      - name: Check that the binary is static
+        if: runner.os == 'Linux'
+        run: |
+          bin=target/${{ matrix.target }}/release/zisofs2
+          file "$bin" | tee /dev/stderr | grep -q 'static'
+          ldd "$bin" 2>&1 | grep -Eq 'statically linked|not a dynamic executable'
+      - name: Run it
+        if: matrix.test
+        shell: bash
+        run: target/${{ matrix.target }}/release/zisofs2 --version
+      - name: Pack
+        shell: bash
+        run: |
+          ext=""
+          case "${{ matrix.target }}" in *windows*) ext=.exe ;; esac
+          strip "target/${{ matrix.target }}/release/zisofs2$ext" 2>/dev/null || true
+          ci/pack.sh "$ARCHIVE-${{ matrix.name }}" "target/${{ matrix.target }}/release/zisofs2$ext" ${{ matrix.zip && 'zip' || 'tar' }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zisofs2-${{ matrix.name }}
+          path: dist/*
+          retention-days: 30
+
+  freebsd:
+    name: freebsd-x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name of the archive
+        run: echo "ARCHIVE=zisofs2-${{ inputs.label || '' }}" | sed "s/-\$/-$(git rev-parse --short HEAD)/" >> "$GITHUB_ENV"
+      - name: Build and test in FreeBSD
+        uses: cross-platform-actions/action@v1.8.0
+        with:
+          operating_system: freebsd
+          version: "14.3"
+          architecture: x86-64
+          shell: sh
+          environment_variables: ARCHIVE
+          run: |
+            set -eux
+            sudo pkg install -y rust xorriso lzip zstd
+            cargo test --release --no-default-features
+            cargo build --release --no-default-features
+            ci/pack.sh "$ARCHIVE-freebsd-x86_64" target/release/zisofs2 tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zisofs2-freebsd-x86_64
+          path: dist/*
+          retention-days: 30

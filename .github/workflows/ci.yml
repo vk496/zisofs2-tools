@@ -18,23 +18,5 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --release
 
-  static:
-    name: static binary (musl)
-    runs-on: ubuntu-latest
-    env:
-      CC_x86_64_unknown_linux_musl: musl-gcc
-    steps:
-      - uses: actions/checkout@v4
-      - name: Packages
-        run: sudo apt-get update && sudo apt-get install -y musl-tools xorriso lzip zstd fuse3
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-unknown-linux-musl
-      - run: cargo build --release --target x86_64-unknown-linux-musl
-      - name: Check that the binary is static
-        run: |
-          bin=target/x86_64-unknown-linux-musl/release/zisofs2
-          file "$bin" | tee /dev/stderr | grep -q 'static'
-          ldd "$bin" 2>&1 | grep -Eq 'statically linked|not a dynamic executable'
-          "$bin" --version
-      - run: cargo test --release --target x86_64-unknown-linux-musl
+  build:
+    uses: ./.github/workflows/build.yml
