@@ -35,6 +35,6 @@ jobs:
         run: |
           bin=target/x86_64-unknown-linux-musl/release/zisofs2
           file "$bin" | tee /dev/stderr | grep -q 'static'
-          ! ldd "$bin" 2>/dev/null
+          ldd "$bin" 2>&1 | grep -Eq 'statically linked|not a dynamic executable'
           "$bin" --version
       - run: cargo test --release --target x86_64-unknown-linux-musl

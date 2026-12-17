@@ -41,7 +41,7 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/zisofs2
           file "$bin" | tee /dev/stderr | grep -q 'static'
-          ! ldd "$bin" 2>/dev/null
+          ldd "$bin" 2>&1 | grep -Eq 'statically linked|not a dynamic executable'
       - name: Pack
         run: |
           name=zisofs2-$GITHUB_REF_NAME-linux-${{ matrix.arch }}
