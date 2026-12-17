@@ -41,6 +41,17 @@ zisofs files   format           files        stored     uncompressed   ratio
 
 `random.bin` is random data. It did not shrink, so it is stored as it was.
 
+## Installation
+
+Each [release](https://github.com/vk496/zisofs2-tools/releases) has statically linked Linux binaries for x86_64 and aarch64. They need no libraries and run on any distribution. Each archive holds the program, a manual page, shell completions and the specification.
+
+```sh
+tar xzf zisofs2-v0.1.0-linux-x86_64.tar.gz
+sudo install -m 755 zisofs2-v0.1.0-linux-x86_64/zisofs2 /usr/local/bin/
+```
+
+`mount` calls `fusermount3` from the FUSE 3 package. Everything else works without it.
+
 ## Building
 
 You need a Rust toolchain (1.85 or newer) and a C compiler. The compression libraries (libdeflate, libzstd, liblzma) are built from bundled sources and linked statically.
@@ -54,6 +65,13 @@ cargo build --release
 
 ```sh
 cargo build --release --no-default-features
+```
+
+For a static binary, add the musl target and build for it:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --target x86_64-unknown-linux-musl
 ```
 
 ## Commands

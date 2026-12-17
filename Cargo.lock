@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "zisofs2"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "crc32fast",
  "libdeflate-sys",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "zisofs2-cli"
-version = "0.3.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
