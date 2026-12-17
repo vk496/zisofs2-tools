@@ -29,22 +29,38 @@ pub enum Version {
 pub enum Algorithm {
     /// `@alg_id` 1, "PZ" (version 1: "pz"): one RFC 1950 stream per block.
     Zlib,
+    /// `@alg_id` 2, "XZ": one xz stream (CRC32, one LZMA2 block) per block.
+    Xz,
+    /// `@alg_id` 3, "L4": one LZ4 block and a CRC-32 per block.
+    Lz4,
     /// `@alg_id` 4, "ZD": one RFC 8878 frame per block.
     Zstd,
     /// `@alg_id` 6, "LP": one lzip member per block.
     Lzip,
+    /// `@alg_id` 7, "LO": one LZO1X stream and a CRC-32 per block.
+    Lzo,
 }
 
 impl Algorithm {
     /// All algorithms, in the sequence of their numbers.
-    pub const ALL: [Algorithm; 3] = [Algorithm::Zlib, Algorithm::Zstd, Algorithm::Lzip];
+    pub const ALL: [Algorithm; 6] = [
+        Algorithm::Zlib,
+        Algorithm::Xz,
+        Algorithm::Lz4,
+        Algorithm::Zstd,
+        Algorithm::Lzip,
+        Algorithm::Lzo,
+    ];
 
     /// `@alg_id` of the zisofs2 file header.
     pub fn id(self) -> u8 {
         match self {
             Algorithm::Zlib => 1,
+            Algorithm::Xz => 2,
+            Algorithm::Lz4 => 3,
             Algorithm::Zstd => 4,
             Algorithm::Lzip => 6,
+            Algorithm::Lzo => 7,
         }
     }
 
@@ -52,8 +68,11 @@ impl Algorithm {
     pub fn code(self) -> [u8; 2] {
         match self {
             Algorithm::Zlib => *b"PZ",
+            Algorithm::Xz => *b"XZ",
+            Algorithm::Lz4 => *b"L4",
             Algorithm::Zstd => *b"ZD",
             Algorithm::Lzip => *b"LP",
+            Algorithm::Lzo => *b"LO",
         }
     }
 
@@ -61,8 +80,11 @@ impl Algorithm {
     pub fn name(self) -> &'static str {
         match self {
             Algorithm::Zlib => "zlib",
+            Algorithm::Xz => "xz",
+            Algorithm::Lz4 => "lz4",
             Algorithm::Zstd => "zstd",
             Algorithm::Lzip => "lzip",
+            Algorithm::Lzo => "lzo",
         }
     }
 
@@ -397,7 +419,10 @@ mod tests {
         b[9] = 8;
         assert_eq!((rule(&b, false), rule(&b, true)), ("N6", "D4"));
         let mut b = good.clone();
-        b[10] = 2;
+        b[10] = 5;
+        assert_eq!((rule(&b, false), rule(&b, true)), ("N5", "D5"));
+        let mut b = good.clone();
+        b[10] = 8;
         assert_eq!((rule(&b, false), rule(&b, true)), ("N5", "D5"));
         let mut b = good.clone();
         b[11] = 21;

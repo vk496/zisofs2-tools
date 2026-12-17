@@ -3,7 +3,7 @@
 
 use crate::isocmd::open_image;
 use crate::util::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -193,7 +193,7 @@ pub struct BenchJob {
 pub fn cmd_bench(job: &BenchJob) -> CliResult<bool> {
     let algs = list(&job.algorithms, |a| {
         Algorithm::from_name(a)
-            .ok_or_else(|| format!("'{a}' is not an algorithm: zlib, zstd, lzip"))
+            .ok_or_else(|| format!("'{a}' is not an algorithm: zlib, xz, lz4, zstd, lzip, lzo"))
     })?;
     let shifts = list(&job.block_sizes, parse_block_size)?;
     // Samples: files in the order found, until the budget is used.
@@ -298,11 +298,17 @@ pub fn cmd_bench(job: &BenchJob) -> CliResult<bool> {
     Ok(true)
 }
 
-/// libisofs refuses algorithm id 6; the view shows id 4 and libisofs wrote
-/// a "ZD" entry. Both are changed back inside of the new image.
-pub(crate) fn restore_lzip(
+/// True for the algorithms which older libisofs refuse.
+pub(crate) fn needs_disguise(alg: Algorithm) -> bool {
+    !matches!(alg, Algorithm::Zlib | Algorithm::Zstd)
+}
+
+/// Older libisofs know only the algorithms 1 and 4. For the other ones the
+/// view shows id 4 and libisofs writes a "ZD" entry. Both are changed back
+/// inside of the new image.
+pub(crate) fn restore_disguised(
     path: &Path,
-    lzip: &HashSet<Vec<u8>>,
+    lzip: &HashMap<Vec<u8>, Algorithm>,
     superblock: Option<u64>,
 ) -> CliResult<()> {
     let img = open_image(path, superblock.filter(|_| false))?;
@@ -316,7 +322,7 @@ pub(crate) fn restore_lzip(
             p.extend_from_slice(&n.name);
             if n.is_dir() {
                 stack.push((n, p));
-            } else if lzip.contains(&p) {
+            } else if let Some(alg) = lzip.get(&p) {
                 let Compression::Zisofs(params) = &n.compression else {
                     return Err(format!(
                         "{}: xorriso did not record the file as compressed",
@@ -325,13 +331,13 @@ pub(crate) fn restore_lzip(
                 };
                 if params.alg != Algorithm::Zstd || n.zf_at.len() != n.extents.len() {
                     return Err(format!(
-                        "{}: unexpected entry while restoring lzip",
+                        "{}: unexpected entry while restoring the algorithm",
                         String::from_utf8_lossy(&p)
                     ));
                 }
-                patches.push((n.extents[0].start + 10, vec![6]));
+                patches.push((n.extents[0].start + 10, vec![alg.id()]));
                 for at in &n.zf_at {
-                    patches.push((*at + 4, b"LP".to_vec()));
+                    patches.push((*at + 4, alg.code().to_vec()));
                 }
                 found += 1;
             }
@@ -340,7 +346,7 @@ pub(crate) fn restore_lzip(
     drop(img);
     if found != lzip.len() {
         return Err(format!(
-            "{} lzip files expected in the new image, {found} found",
+            "{} files with a disguised algorithm expected in the new image, {found} found",
             lzip.len()
         ));
     }

@@ -3,10 +3,10 @@
 //! damaged in one defined way; MANIFEST.tsv says what a conforming reader
 //! must do with it.
 
-use crate::extra::restore_lzip;
+use crate::extra::{needs_disguise, restore_disguised};
 use crate::isocmd::open_image;
 use crate::util::*;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -235,6 +235,123 @@ fn cases() -> Vec<Case> {
         "algorithm 6, 1 MiB blocks"
     ));
     v.push(case!(
+        "xz_b15_mixed",
+        V2,
+        Xz,
+        15,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 2, one xz stream with CRC32"
+    ));
+    v.push(case!(
+        "xz_b17_mixed",
+        V2,
+        Xz,
+        17,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 2, one xz stream with CRC32"
+    ));
+    v.push(case!(
+        "xz_b20_text",
+        V2,
+        Xz,
+        20,
+        Text,
+        2,
+        17,
+        "",
+        Ok,
+        "valid",
+        "algorithm 2, one xz stream with CRC32"
+    ));
+    v.push(case!(
+        "lz4_b15_mixed",
+        V2,
+        Lz4,
+        15,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 3, LZ4 block and CRC-32"
+    ));
+    v.push(case!(
+        "lz4_b17_mixed",
+        V2,
+        Lz4,
+        17,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 3, LZ4 block and CRC-32"
+    ));
+    v.push(case!(
+        "lz4_b20_text",
+        V2,
+        Lz4,
+        20,
+        Text,
+        2,
+        17,
+        "",
+        Ok,
+        "valid",
+        "algorithm 3, LZ4 block and CRC-32"
+    ));
+    v.push(case!(
+        "lzo_b15_mixed",
+        V2,
+        Lzo,
+        15,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 7, LZO1X stream and CRC-32"
+    ));
+    v.push(case!(
+        "lzo_b17_mixed",
+        V2,
+        Lzo,
+        17,
+        Mixed,
+        6,
+        5,
+        "",
+        Ok,
+        "valid",
+        "algorithm 7, LZO1X stream and CRC-32"
+    ));
+    v.push(case!(
+        "lzo_b20_text",
+        V2,
+        Lzo,
+        20,
+        Text,
+        2,
+        17,
+        "",
+        Ok,
+        "valid",
+        "algorithm 7, LZO1X stream and CRC-32"
+    ));
+    v.push(case!(
         "v1_b15_text",
         V1,
         Zlib,
@@ -263,7 +380,7 @@ fn cases() -> Vec<Case> {
     // Entries a reader cannot use: the file is presented as recorded.
     for (name, patch, rule, note) in [
         ("entry_version_3", "N4", "N4", "ZF field [3] is 3"),
-        ("entry_alg_unknown", "N5", "N5", "ZF field [4] is XZ"),
+        ("entry_alg_unknown", "N5", "N5", "ZF field [4] is QQ"),
         ("entry_hdr_size_4", "N6", "N6", "ZF field [5] is 4"),
         ("entry_bsize_14", "N7a", "N7", "ZF field [6] is 14"),
         ("entry_bsize_21", "N7b", "N7", "ZF field [6] is 21"),
@@ -336,6 +453,53 @@ fn cases() -> Vec<Case> {
             name, V2, Zlib, 17, Mixed, 6, 5, patch, Damaged, rule, note
         ));
     }
+    // Damage inside the units of the algorithms of revision 2.1.
+    v.push(case!(
+        "damage_xz_magic",
+        V2,
+        Xz,
+        17,
+        Mixed,
+        6,
+        5,
+        "D7",
+        Damaged,
+        "D7",
+        "the xz stream header of block 0 is damaged"
+    ));
+    v.push(case!(
+        "damage_xz_check_id",
+        V2,
+        Xz,
+        17,
+        Mixed,
+        6,
+        5,
+        "X1",
+        Damaged,
+        "D9",
+        "xz stream of block 0 uses Check ID 4 (CRC64) instead of 1"
+    ));
+    for (name, alg_name) in [
+        ("damage_lz4_crc", Algorithm::Lz4),
+        ("damage_lzo_crc", Algorithm::Lzo),
+    ] {
+        let mut c = case!(
+            name,
+            V2,
+            Lz4,
+            17,
+            Mixed,
+            6,
+            5,
+            "D10b",
+            Damaged,
+            "D10",
+            "the CRC-32 at the end of block 0 does not match"
+        );
+        c.alg = alg_name;
+        v.push(c);
+    }
     v
 }
 
@@ -376,7 +540,7 @@ fn apply_patch(img: &mut [u8], patch: &str, data: usize, zf: usize, p: &Params, 
     let f = &mut img[data..data + stored as usize];
     match patch {
         "N4" => img[zf + 3] = 3,
-        "N5" => img[zf + 4..zf + 6].copy_from_slice(b"XZ"),
+        "N5" => img[zf + 4..zf + 6].copy_from_slice(b"QQ"),
         "N6" => img[zf + 6] = 4,
         "N7a" => img[zf + 7] = 14,
         "N7b" => img[zf + 7] = 21,
@@ -422,6 +586,14 @@ fn apply_patch(img: &mut [u8], patch: &str, data: usize, zf: usize, p: &Params, 
             f[at] ^= 0xFF;
         }
         "D10" => f[20] ^= 1,
+        "D10b" => {
+            let end = get_u64(f, hdr + 8) as usize;
+            f[end - 1] ^= 1;
+        }
+        "X1" => {
+            let at = get_u64(f, hdr) as usize;
+            f[at + 7] = 4;
+        }
         other => panic!("unknown patch {other}"),
     }
 }
@@ -499,8 +671,9 @@ in MANIFEST.tsv, columns:
   crc32   CRC-32 (IEEE, as in zlib) of the expected bytes, hex ('-' if damaged)
   note    what was changed
 
-A reader without Zstandard or lzip may treat the zstd_* and lzip_* images as
-'plain' (rule N5) and must not fail on them. files/*.zf2 are the same valid
+xz, lz4, zstd and lzo are required of readers by revision 2.1. A reader without
+the optional lzip may treat the lzip_* images as 'plain' (rule N5) and must
+not fail on them. files/*.zf2 are the same valid
 files as standalone zisofs2 files.
 
 Not covered (needs images too large or a different layout): files of 4 GiB
@@ -555,8 +728,8 @@ pub fn cmd_vectors(out: &Path, xorriso: &str) -> CliResult<bool> {
                 fs::write(files.join(format!("{}.zf2", c.name)), &stored)
                     .map_err(|e| e.to_string())?;
             }
-            if c.alg == Algorithm::Lzip {
-                // libisofs refuses algorithm id 6: disguised until written.
+            if needs_disguise(c.alg) {
+                // Older libisofs refuse this algorithm id: disguised until written.
                 stored[10] = 4;
                 fs::write(&data, &stored).map_err(|e| e.to_string())?;
             }
@@ -576,8 +749,8 @@ pub fn cmd_vectors(out: &Path, xorriso: &str) -> CliResult<bool> {
                     String::from_utf8_lossy(&o.stderr)
                 ));
             }
-            if c.alg == Algorithm::Lzip {
-                restore_lzip(&iso, &HashSet::from([b"/data".to_vec()]), None)?;
+            if needs_disguise(c.alg) {
+                restore_disguised(&iso, &HashMap::from([(b"/data".to_vec(), c.alg)]), None)?;
             }
             if !c.patch.is_empty() {
                 let (data_at, zf_at, params, stored_len) = {

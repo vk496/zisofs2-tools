@@ -1042,7 +1042,8 @@ mod tests {
         long.extend_from_slice(&[0; 4]);
         assert_eq!(rule(vec![long]), "N3");
         assert_eq!(rule(vec![zf(b"ZF", 3, b"PZ", 6, 17, five_gib)]), "N4");
-        assert_eq!(rule(vec![zf(b"ZF", 2, b"XZ", 6, 17, five_gib)]), "N5");
+        assert_eq!(rule(vec![zf(b"ZF", 2, b"B2", 6, 17, five_gib)]), "N5");
+        assert_eq!(rule(vec![zf(b"ZF", 2, b"QQ", 6, 17, five_gib)]), "N5");
         assert_eq!(rule(vec![zf(b"ZF", 2, b"pz", 6, 17, five_gib)]), "N5");
         assert_eq!(rule(vec![zf(b"ZF", 2, b"PZ", 4, 17, five_gib)]), "N6");
         assert_eq!(rule(vec![zf(b"ZF", 2, b"PZ", 6, 21, five_gib)]), "N7");

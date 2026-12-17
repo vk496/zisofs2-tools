@@ -7,7 +7,7 @@
 //! directory tree is copied to disk. xorriso keeps volume attributes,
 //! El Torito and system area (\`-boot_image any replay\`).
 
-use crate::extra::restore_lzip;
+use crate::extra::{needs_disguise, restore_disguised};
 use crate::glob;
 use crate::isocmd::open_image;
 use crate::util::*;
@@ -519,24 +519,28 @@ pub fn cmd_convert(job: &ConvertJob) -> CliResult<bool> {
             Action::Raw => {
                 *backing = Backing::Raw(f.node.clone());
                 *size = f.node.recorded_size();
-                *disguise = matches!(&f.node.compression, Compression::Zisofs(p) if p.alg == Algorithm::Lzip);
+                *disguise =
+                    matches!(&f.node.compression, Compression::Zisofs(p) if needs_disguise(p.alg));
             }
             Action::Compress => {
                 let (path, stored) = f.done.as_ref().expect("compressed");
                 *backing = Backing::Spool(path.clone().expect("spool file"));
                 *size = *stored;
-                *disguise = opts.is_some_and(|o| o.alg == Algorithm::Lzip);
+                *disguise = opts.is_some_and(|o| needs_disguise(o.alg));
             }
         }
     }
-    let lzip_paths: HashSet<Vec<u8>> = files
+    let lzip_paths: HashMap<Vec<u8>, Algorithm> = files
         .iter()
-        .filter(|f| match (&f.action, &f.node.compression) {
-            (Action::Compress, _) => opts.is_some_and(|o| o.alg == Algorithm::Lzip),
-            (Action::Raw, Compression::Zisofs(p)) => p.alg == Algorithm::Lzip,
-            _ => false,
+        .filter_map(|f| {
+            let alg = match (&f.action, &f.node.compression) {
+                (Action::Compress, _) => opts.map(|o| o.alg),
+                (Action::Raw, Compression::Zisofs(p)) => Some(p.alg),
+                _ => None,
+            };
+            alg.filter(|a| needs_disguise(*a))
+                .map(|a| (f.path.clone(), a))
         })
-        .map(|f| f.path.clone())
         .collect();
 
     let mountpoint = spool.dir.join("view");
@@ -562,9 +566,9 @@ pub fn cmd_convert(job: &ConvertJob) -> CliResult<bool> {
         return Err(e);
     }
 
-    // 5. lzip: put back what had to be disguised for libisofs.
+    // 5. Put back what had to be disguised for libisofs.
     if !lzip_paths.is_empty() {
-        if let Err(e) = restore_lzip(&tmp_out, &lzip_paths, job.superblock) {
+        if let Err(e) = restore_disguised(&tmp_out, &lzip_paths, job.superblock) {
             let _ = fs::remove_file(&tmp_out);
             return Err(e);
         }

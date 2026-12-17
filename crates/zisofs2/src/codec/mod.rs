@@ -5,7 +5,10 @@
 //! the unit ends exactly at the end of the stored block, it yields exactly the
 //! original length, and its built-in checksum matches.
 
+mod lz4;
 mod lzip;
+mod lzo;
+mod xz;
 mod zlib;
 mod zstd;
 
@@ -16,8 +19,11 @@ use crate::format::Algorithm;
 pub fn level_range(alg: Algorithm) -> (std::ops::RangeInclusive<u32>, u32) {
     match alg {
         Algorithm::Zlib => (1..=12, 9),
+        Algorithm::Xz => (0..=9, 6),
+        Algorithm::Lz4 => (1..=12, 9),
         Algorithm::Zstd => (1..=22, 19),
         Algorithm::Lzip => (0..=9, 6),
+        Algorithm::Lzo => (1..=1, 1),
     }
 }
 
@@ -28,8 +34,11 @@ pub struct Compressor {
 
 enum Enc {
     Zlib(zlib::Encoder),
+    Xz(xz::Encoder),
+    Lz4(lz4::Encoder),
     Zstd(zstd::Encoder),
     Lzip(lzip::Encoder),
+    Lzo(lzo::Encoder),
 }
 
 impl Compressor {
@@ -46,8 +55,11 @@ impl Compressor {
         }
         let inner = match alg {
             Algorithm::Zlib => Enc::Zlib(zlib::Encoder::new(level)?),
+            Algorithm::Xz => Enc::Xz(xz::Encoder::new(level, shift)?),
+            Algorithm::Lz4 => Enc::Lz4(lz4::Encoder::new(level)?),
             Algorithm::Zstd => Enc::Zstd(zstd::Encoder::new(level, shift)?),
             Algorithm::Lzip => Enc::Lzip(lzip::Encoder::new(level, shift)?),
+            Algorithm::Lzo => Enc::Lzo(lzo::Encoder::new()?),
         };
         Ok(Compressor { inner })
     }
@@ -58,8 +70,11 @@ impl Compressor {
         out.clear();
         match &mut self.inner {
             Enc::Zlib(e) => e.compress(data, out),
+            Enc::Xz(e) => e.compress(data, out),
+            Enc::Lz4(e) => e.compress(data, out),
             Enc::Zstd(e) => e.compress(data, out),
             Enc::Lzip(e) => e.compress(data, out),
+            Enc::Lzo(e) => e.compress(data, out),
         }
     }
 }
@@ -71,8 +86,11 @@ pub struct Decompressor {
 
 enum Dec {
     Zlib(zlib::Decoder),
+    Xz(xz::Decoder),
+    Lz4(lz4::Decoder),
     Zstd(zstd::Decoder),
     Lzip(lzip::Decoder),
+    Lzo(lzo::Decoder),
 }
 
 impl Decompressor {
@@ -80,8 +98,11 @@ impl Decompressor {
     pub fn new(alg: Algorithm, shift: u8) -> Result<Self> {
         let inner = match alg {
             Algorithm::Zlib => Dec::Zlib(zlib::Decoder::new()?),
+            Algorithm::Xz => Dec::Xz(xz::Decoder::new(shift)?),
+            Algorithm::Lz4 => Dec::Lz4(lz4::Decoder::new()?),
             Algorithm::Zstd => Dec::Zstd(zstd::Decoder::new(shift)?),
             Algorithm::Lzip => Dec::Lzip(lzip::Decoder::new(shift)?),
+            Algorithm::Lzo => Dec::Lzo(lzo::Decoder::new()?),
         };
         Ok(Decompressor { inner })
     }
@@ -95,8 +116,11 @@ impl Decompressor {
         debug_assert!(!stored.is_empty() && !out.is_empty());
         match &mut self.inner {
             Dec::Zlib(d) => d.decompress(stored, out),
+            Dec::Xz(d) => d.decompress(stored, out),
+            Dec::Lz4(d) => d.decompress(stored, out),
             Dec::Zstd(d) => d.decompress(stored, out),
             Dec::Lzip(d) => d.decompress(stored, out),
+            Dec::Lzo(d) => d.decompress(stored, out),
         }
     }
 }
@@ -201,7 +225,13 @@ mod tests {
             let mut padded = stored.clone();
             padded.push(0);
             let e = d.decompress(&padded, &mut out).unwrap_err();
-            assert_eq!(e.rule(), Some("D8"), "{name} padded: {e}");
+            if alg == Algorithm::Lz4 {
+                // The LZ4 block has no end marker. The extra byte shifts the
+                // CRC-32 and makes the block yield too many bytes.
+                assert!(e.is_damaged(), "{name} padded: {e}");
+            } else {
+                assert_eq!(e.rule(), Some("D8"), "{name} padded: {e}");
+            }
 
             // Two units in one block.
             let mut twice = stored.clone();

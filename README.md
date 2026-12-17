@@ -9,9 +9,9 @@ zisofs2 is the successor of H. Peter Anvin's zisofs. It lifts three limits of th
 
 - Files can be 4 GiB and larger.
 - Blocks can be up to 1 MiB, where zisofs stopped at 128 KiB.
-- The algorithm is recorded per file. zlib is required of every reader; Zstandard and lzip are optional.
+- The algorithm is recorded per file. zlib, xz, LZ4, Zstandard and LZO are required of every reader; lzip and bzip2 are optional.
 
-This repository holds the format specification and `zisofs2`, a command line program and Rust library that implement it: writer, reader, and every check the specification demands from a reader. The specification is [zisofs2_format.txt](zisofs2_format.txt) (revision 2.1, draft); the format it extends is described in [zisofs_format.txt](zisofs_format.txt).
+This repository holds the format specification and `zisofs2`, a command line program and Rust library that implement it: writer, reader, and every check the specification demands from a reader. The specification is [zisofs2_format.txt](zisofs2_format.txt) (revision 2.1); the format it extends is described in [zisofs_format.txt](zisofs_format.txt).
 
 ## A short session
 
@@ -55,8 +55,8 @@ Each [release](https://github.com/vk496/zisofs2-tools/releases) has one archive 
 `mount` and `iso convert` need FUSE and are part of the Linux builds only. `testvectors` and `iso convert` call `xorriso`, which has to be installed.
 
 ```sh
-tar xzf zisofs2-v0.1.0-linux-x86_64.tar.gz
-sudo install -m 755 zisofs2-v0.1.0-linux-x86_64/zisofs2 /usr/local/bin/
+tar xzf zisofs2-v0.2.0-linux-x86_64.tar.gz
+sudo install -m 755 zisofs2-v0.2.0-linux-x86_64/zisofs2 /usr/local/bin/
 ```
 
 The macOS and Windows programs are not signed. macOS may refuse to start a downloaded copy until you run `xattr -d com.apple.quarantine zisofs2`; Windows SmartScreen asks for confirmation on the first start.
@@ -65,7 +65,7 @@ On Linux, `mount` calls `fusermount3` from the FUSE 3 package. Everything else w
 
 ## Building
 
-You need a Rust toolchain (1.85 or newer) and a C compiler. The compression libraries (libdeflate, libzstd, liblzma) are built from bundled sources and linked statically.
+You need a Rust toolchain (1.85 or newer) and a C compiler. The compression libraries (libdeflate, liblzma, liblz4, libzstd) are built from bundled sources and linked statically.
 
 ```sh
 cargo build --release
@@ -131,9 +131,10 @@ A file is stored compressed only if that saves at least one 2048-byte block of t
 Options of `compress`:
 
 ```text
--a zlib|zstd|lzip      algorithm (default zlib)
+-a zlib|xz|lz4|zstd|lzip|lzo   algorithm (default zlib)
 -b 32k ... 1m          block size (default 128k)
--l N                   level: zlib 1-12 (9), zstd 1-22 (19), lzip 0-9 (6)
+-l N                   level: zlib 1-12 (9), xz 0-9 (6), lz4 1-12 (9), zstd 1-22 (19),
+                       lzip 0-9 (6); lzo has one level
 --legacy               zisofs version 1 (zlib, up to 128k, below 4 GiB)
 ```
 
@@ -141,13 +142,13 @@ Options of `compress`:
 
 State of December 2026.
 
-| | zlib | Zstandard | lzip |
+| | zlib | xz, LZ4, Zstandard, LZO | lzip |
 |---|---|---|---|
 | `zisofs2` (this program) | yes | yes | yes |
-| xorriso / libisofs 1.5.4 to 1.5.8 | yes | no: the file appears compressed | no: import of the tree fails |
+| xorriso / libisofs 1.5.4 to 1.5.8 | yes | no: the file appears compressed, or the import of the tree fails | no: import of the tree fails |
 | Linux kernel | version 1 only | no | no |
 
-Use the default (zlib) unless you know every reader of the image. For images that Linux has to mount, use `--legacy` together with `-zisofs by_magic=on` in xorriso.
+LZ4 and LZO have no checksum of their own. In zisofs2 their units end with a CRC-32 of the original block, so that damage is noticed (see the specification). Use the default (zlib) unless you know every reader of the image. For images that Linux has to mount, use `--legacy` together with `-zisofs by_magic=on` in xorriso.
 
 `zisofs2 bench` shows which parameters pay off for your data. On 2.1 MiB of repetitive text it reports:
 
@@ -164,7 +165,7 @@ The speeds depend on the machine, and the table shows four of the twelve rows.
 ## Converting an image
 
 ```sh
-zisofs2 iso convert old.iso new.iso -a zstd -b 256k      # other algorithm
+zisofs2 iso convert old.iso new.iso -a xz -b 256k        # other algorithm
 zisofs2 iso convert old.iso new.iso -a zlib --legacy     # for the Linux kernel of today
 zisofs2 iso convert old.iso plain.iso -a none            # uncompress everything
 zisofs2 iso convert old.iso new.iso -a lzip -n           # dry run: what would it save?

@@ -415,7 +415,7 @@ fn images_with_zstd_and_lzip_entries() {
 
     // An algorithm code without specification: not a zisofs2 file for this
     // reader [N5], presented as recorded, no failure.
-    img[i + 4..i + 6].copy_from_slice(b"XZ");
+    img[i + 4..i + 6].copy_from_slice(b"QQ");
     fs::write(&lz_iso, &img).unwrap();
     let out = ok(&["iso", "verify", s(&lz_iso)]);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();

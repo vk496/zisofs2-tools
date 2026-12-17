@@ -11,6 +11,9 @@ rust-version.workspace = true
 crc32fast = "1.5"
 libdeflate-sys = "1.25"
 liblzma-sys = { version = "0.4.10", features = ["static"] }
+lz4-sys = "1.11"
+lzo = "0.1"
+lzokay-native = { version = "0.2", default-features = false, features = ["compress"] }
 rayon = "1.10"
 zstd-safe = { version = "8", default-features = false, features = ["std"] }
 

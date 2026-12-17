@@ -122,7 +122,11 @@ fn round_trips() {
                 let opts = WriteOptions {
                     alg,
                     shift,
-                    level: Some(if alg == Algorithm::Zstd { 3 } else { 6 }),
+                    level: Some(match alg {
+                        Algorithm::Zstd => 3,
+                        Algorithm::Lzo => 1,
+                        _ => 6,
+                    }),
                     ..Default::default()
                 };
                 let file = pack(&content, &opts);
@@ -282,7 +286,7 @@ fn damage_classes() {
         f[9] = 8;
         assert_eq!(rule_of(&f), Some("N6"), "{name}");
         let mut f = good.clone();
-        f[10] = 2;
+        f[10] = 5;
         assert_eq!(rule_of(&f), Some("N5"), "{name}");
         let mut f = good.clone();
         f[11] = 21;
@@ -327,6 +331,17 @@ fn damage_classes() {
             let mut f = good.clone();
             f[at] ^= 0x10;
             let rule = rule_of(&f);
+            if rule.is_none() {
+                // Harmless only if the data is the same: in highly
+                // repetitive text, a match may name another copy of the
+                // same bytes. Wrong data without a notice is a failure.
+                assert_eq!(
+                    unpack(&f).unwrap(),
+                    content,
+                    "{name}: flip at {at} changed the data unnoticed"
+                );
+                continue;
+            }
             assert!(
                 matches!(rule, Some("D7") | Some("D8") | Some("D9") | Some("D10")),
                 "{name}: flip at {at} gave {rule:?}"

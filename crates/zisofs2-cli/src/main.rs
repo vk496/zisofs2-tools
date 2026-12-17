@@ -41,10 +41,16 @@ struct Cli {
 enum Alg {
     /// Algorithm 1, readable by every zisofs2 reader.
     Zlib,
-    /// Algorithm 4, Zstandard. Optional for readers.
+    /// Algorithm 2, xz. Required of readers since revision 2.1.
+    Xz,
+    /// Algorithm 3, LZ4 block with CRC-32. Required of readers since revision 2.1.
+    Lz4,
+    /// Algorithm 4, Zstandard. Required of readers since revision 2.1.
     Zstd,
     /// Algorithm 6, lzip. Optional for readers.
     Lzip,
+    /// Algorithm 7, LZO1X with CRC-32. Required of readers since revision 2.1.
+    Lzo,
 }
 
 #[derive(Args)]
@@ -59,7 +65,8 @@ struct CompressArgs {
     /// Block size: 32k, 64k, 128k, 256k, 512k, 1m.
     #[arg(short, long, default_value = "128k", value_parser = util::parse_block_size)]
     block_size: u8,
-    /// Compression level: zlib 1-12 (default 9), zstd 1-22 (19), lzip 0-9 (6).
+    /// Compression level: zlib 1-12 (default 9), xz 0-9 (6), lz4 1-12 (9),
+    /// zstd 1-22 (19), lzip 0-9 (6), lzo has one level.
     #[arg(short, long)]
     level: Option<u32>,
     /// Write zisofs version 1: zlib, blocks up to 128k, files below 4 GiB.
@@ -106,7 +113,7 @@ enum Command {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
         /// Algorithms, comma separated.
-        #[arg(short, long, default_value = "zlib,zstd,lzip")]
+        #[arg(short, long, default_value = "zlib,xz,lz4,zstd,lzip,lzo")]
         algorithms: String,
         /// Block sizes, comma separated.
         #[arg(short, long, default_value = "64k,128k,256k,1m")]
@@ -165,8 +172,11 @@ enum ConvAlg {
     /// Uncompress every file.
     None,
     Zlib,
+    Xz,
+    Lz4,
     Zstd,
     Lzip,
+    Lzo,
 }
 
 #[cfg(feature = "mount")]
@@ -182,7 +192,8 @@ struct ConvertArgs {
     /// Block size: 32k, 64k, 128k, 256k, 512k, 1m.
     #[arg(short, long, default_value = "128k", value_parser = util::parse_block_size)]
     block_size: u8,
-    /// Compression level: zlib 1-12 (default 9), zstd 1-22 (19), lzip 0-9 (6).
+    /// Compression level: zlib 1-12 (default 9), xz 0-9 (6), lz4 1-12 (9),
+    /// zstd 1-22 (19), lzip 0-9 (6), lzo has one level.
     /// Files which have the wanted algorithm and block size are else kept.
     #[arg(short, long)]
     level: Option<u32>,
@@ -291,8 +302,11 @@ fn run(cli: Cli) -> util::CliResult<bool> {
                 version: if a.legacy { Version::V1 } else { Version::V2 },
                 alg: match a.algorithm {
                     Alg::Zlib => Algorithm::Zlib,
+                    Alg::Xz => Algorithm::Xz,
+                    Alg::Lz4 => Algorithm::Lz4,
                     Alg::Zstd => Algorithm::Zstd,
                     Alg::Lzip => Algorithm::Lzip,
+                    Alg::Lzo => Algorithm::Lzo,
                 },
                 shift: a.block_size,
                 level: a.level,
@@ -357,8 +371,11 @@ fn run(cli: Cli) -> util::CliResult<bool> {
                     alg => Some(WriteOptions {
                         version: if a.legacy { Version::V1 } else { Version::V2 },
                         alg: match alg {
+                            ConvAlg::Xz => Algorithm::Xz,
+                            ConvAlg::Lz4 => Algorithm::Lz4,
                             ConvAlg::Zstd => Algorithm::Zstd,
                             ConvAlg::Lzip => Algorithm::Lzip,
+                            ConvAlg::Lzo => Algorithm::Lzo,
                             _ => Algorithm::Zlib,
                         },
                         shift: a.block_size,

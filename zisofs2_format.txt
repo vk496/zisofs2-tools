@@ -1,19 +1,19 @@
 
                         Description of the zisofs2 Format
-                            Revision 2.1-draft1
+                               Revision 2.1
 
                  by Valentín KIVACHUK BURDÁ and Thomas SCHMITT
 
-                                10 Dec 2026
+                                17 Dec 2026
 
 
                              Status of this text
 
-This is a DRAFT for discussion. It is not yet agreed between the copyright
-holders and no program implements it as a whole.
+This is Revision 2.1 of the description of the zisofs2 format.
 It was prepared with the help of an AI system (Claude) from an examination
 of libisofs 1.5.6 and 1.5.8, of Linux fs/isofs and of test images made by
-xorriso 1.5.6. It is a proposal in the sense of file README_AI of libisofs.
+xorriso 1.5.6. It is a proposal in the sense of file README_AI of libisofs
+(characterization 2: a multi-step dialog between a human and the AI).
 
 It replaces "Revision 2.0-dev" of 1 Oct 2020. Section **CHANGES** lists what
 is a correction of the old text and what is new.
@@ -201,11 +201,16 @@ the bytes from *eob* on.
     @alg_id   @alg_char           Algorithm     Status
     ----------------------------------------------------------------------
      1        "PZ" (50)(5A)       zlib          required
-     2        "XZ" (58)(5A)       XZ            reserved, not specified
-     3        "L4" (4C)(34)       LZ4           reserved, not specified
-     4        "ZD" (5A)(44)       Zstandard     optional
-     5        "B2" (42)(32)       Bzip2         reserved, not specified
+     2        "XZ" (58)(5A)       XZ            required
+     3        "L4" (4C)(34)       LZ4           required
+     4        "ZD" (5A)(44)       Zstandard     required
+     5        "B2" (42)(32)       Bzip2         optional
      6        "LP" (4C)(50)       lzip          optional
+     7        "LO" (4C)(4F)       LZO           required
+
+The required algorithms are those which the Linux kernel already contains as
+decompressors (zlib, XZ, LZ4, Zstandard, LZO). The optional ones are fully
+specified, so that a program may implement them, but it is not expected to.
 
 @alg_id is the 7.1.1 value in the file header. @alg_char is the pair of
 ASCII characters which is recorded as 2 bytes in the System Use entry.
@@ -215,11 +220,13 @@ Both tell the same. The table is the only connection between them.
 MUST NOT be used with the file header of zisofs2.
 
 "required" means that every reader MUST be able to decompress it.
+(Note) A reader whose build lacks the code of a required algorithm, for
+example because a build option of the Linux kernel switches it off, cannot
+decompress it. For such a reader the file is a file which fails test [N5].
 "optional" means that a reader MAY lack support for it. A writer which uses
 an optional algorithm produces files which not all readers can decompress.
-"reserved, not specified" means that the numbers are occupied but that this
-revision does not define the compressed unit. Writers MUST NOT use them.
-Readers MUST treat them like unknown algorithms.
+@alg_id values which are not in the table are unassigned. Writers MUST NOT
+use them. Readers MUST treat them like unknown algorithms.
 
 With all algorithms each block is compressed independently. A different
 strategy would get a new @alg_id and @alg_char.
@@ -230,6 +237,8 @@ compressed unit of a block, and to limit the memory which a reader needs
 for a block to a size that depends only on block_size. It has to obey
 rule [P4]. Its @alg_char MUST NOT begin with "P" or "p" and MUST NOT end
 with "Z" or "z". See section **COMPATIBILITY** for the reason.
+"XZ" is the one exception. It was reserved by Revision 2.0-dev before the
+reason was known.
 
 - Algorithm 1, "PZ", zlib
 
@@ -245,6 +254,59 @@ with "Z" or "z". See section **COMPATIBILITY** for the reason.
   (Note) Function compress2() of zlib produces such a stream and function
   uncompress() reads it. Bytes which cannot be compressed grow by 16 bytes
   per 32 KiB block and by 326 bytes per 1 MiB block with compress2().
+
+- Algorithm 2, "XZ", XZ
+
+  The compressed unit is one xz stream as described in "The .xz File
+  Format" (see References): Stream Header, one Block, Index, Stream Footer.
+
+  Check ID in the Stream Flags MUST be 1 (CRC32).
+  The stream MUST contain exactly one Block. There MUST NOT be Stream
+    Padding and not more than one stream.
+  The filter chain of the Block MUST consist of exactly one filter, LZMA2
+    (Filter ID 21). No BCJ and no Delta filter.
+  The dictionary size which the LZMA2 filter properties announce MUST NOT
+    be larger than block_size. (The smallest LZMA2 dictionary size is 4 KiB.)
+  Readers SHOULD verify the CRC32.
+
+  (Note) Programs which produce such streams: xz with options
+  "--format=xz --check=crc32 --lzma2=dict=<block_size>", and liblzma
+  function lzma_stream_buffer_encode() with an LZMA2 filter and check
+  LZMA_CHECK_CRC32. The Linux decoder in lib/xz reads them, as it does for
+  squashfs. A reader needs memory for the dictionary and a few KiB more.
+  Stream and block overhead is about 50 bytes. Bytes which cannot be
+  compressed grow by 56 bytes per 32 KiB block and by 108 bytes per 1 MiB
+  block.
+
+- Algorithm 3, "L4", LZ4
+
+  The compressed unit is one LZ4 block as described in "LZ4 Block Format"
+  (see References), followed by a check value. It is not the LZ4 frame
+  format. The LZ4 block has no magic number and no size field.
+
+    Size   Name       Contents
+    ----------------------------------------------------------------------
+      ?    LZ4 block  Stored length of the unit minus 4 bytes
+      4    CRC32      CRC-32 of the original bytes of the block, #uint32
+
+  The CRC-32 is the one of section Header Check. The stored length of the
+  unit MUST be at least 5. Readers SHOULD verify the CRC-32. A reader which
+  does not verify it still has to leave the last 4 bytes of the unit out of
+  the LZ4 block.
+
+  The LZ4 block MUST be self-contained. I.e. it MUST NOT refer to bytes
+  before its own start. The LZ4 block rules about the end of a block apply:
+  the last sequence has only literals, the last match starts at least
+  12 bytes before the end of the block, and the last 5 bytes are literals.
+
+  The reader knows the original length. It MUST use a decoder which checks
+  the bounds of input and output (like LZ4_decompress_safe() of liblz4).
+
+  (Note) LZ4_compress_default() and LZ4_compress_HC() produce such blocks.
+  The Linux decoder in lib/lz4 reads them. The LZ4 block format has no
+  checksum of its own. Without the CRC-32 a damaged block could decode to
+  wrong bytes without any error. Bytes which cannot be compressed grow by
+  134 bytes per 32 KiB block and by 4109 bytes per 1 MiB block.
 
 - Algorithm 4, "ZD", Zstandard
 
@@ -268,6 +330,22 @@ with "Z" or "z". See section **COMPATIBILITY** for the reason.
   64 KiB blocks, else 9 bytes. The checksum has 4 bytes. Bytes which cannot
   be compressed grow by 14 bytes per 32 KiB block and by 37 bytes per 1 MiB
   block, checksum included.
+
+- Algorithm 5, "B2", Bzip2
+
+  The compressed unit is one bzip2 stream as written by libbzip2 1.0:
+  "BZh", the block size digit "1" to "9", one or more bzip2 blocks, the
+  end-of-stream magic and the combined CRC. There MUST NOT be more than one
+  stream and no bytes after the stream.
+
+  The block size digit MUST NOT be larger than the smallest of 9 and
+  block_size / 100000 rounded up. So a reader needs memory in proportion to
+  block_size. Readers SHOULD verify the CRCs.
+
+  (Note) BZ2_bzBuffToBuffCompress() with blockSize100k set to that limit
+  produces such streams. There is no formal specification of bzip2. Bytes
+  which cannot be compressed grow by about 1.5 percent: about 490 bytes per
+  32 KiB block and about 5000 bytes per 1 MiB block.
 
 - Algorithm 6, "LP", lzip
 
@@ -302,6 +380,40 @@ with "Z" or "z". See section **COMPATIBILITY** for the reason.
   store bytes without compression. Bytes which cannot be compressed grow by
   about 1.5 percent: about 480 bytes per 32 KiB block, about 14400 bytes
   per 1 MiB block.
+
+- Algorithm 7, "LO", LZO
+
+  The compressed unit is one LZO1X stream as described in the Linux kernel
+  document Documentation/staging/lzo.rst (see References). All compressors
+  of the LZO1X family produce streams which one decoder reads: LZO1X-1,
+  LZO1X-1(11), LZO1X-1(12), LZO1X-1(15), and LZO1X-999.
+
+  The unit is the stream followed by a check value. The stream has no magic
+  number and no size field.
+
+    Size   Name         Contents
+    ----------------------------------------------------------------------
+      ?    LZO1X stream Stored length of the unit minus 4 bytes
+      4    CRC32        CRC-32 of the original bytes of the block, #uint32
+
+  The CRC-32 is the one of section Header Check. The stream MUST end with
+  the end-of-stream instruction (11)(00)(00), and the CRC-32 MUST follow
+  right after it. The stored length of the unit MUST be at least 5. Readers
+  SHOULD verify the CRC-32. A reader which does not verify it still has to
+  leave the last 4 bytes of the unit out of the LZO1X stream.
+
+  The stream MUST NOT refer to bytes before the start of the block.
+
+  The reader knows the original length. It MUST use a decoder which checks
+  the bounds of input and output (like lzo1x_decompress_safe() of the Linux
+  kernel or of liblzo2).
+
+  (Note) lzo1x_1_compress() and lzo1x_999_compress() of liblzo2 produce such
+  streams. The Linux decoder in lib/lzo reads them. The decoder needs no
+  work memory. The LZO1X format has no checksum of its own. Without the
+  CRC-32 a damaged block could decode to wrong bytes without any error.
+  Bytes which cannot be compressed grow by 139 bytes per 32 KiB block and
+  by about 4200 bytes per 1 MiB block.
 
 
                                 Header Check
@@ -526,7 +638,8 @@ If a block cannot be stored within the limit of rule [P4] by the chosen
 algorithm, then the writer MUST NOT store the file with that algorithm.
 
 A writer SHOULD use algorithm 1 unless the user demands a different one.
-Only algorithm 1 is readable for all readers.
+Only algorithm 1 is readable for all readers of earlier revisions of this
+text, like libisofs 1.5.4 to 1.5.8 and Linux up to 7.4.
 
 A writer which converts a file with zisofs2 header into a file of an
 ISO 9660 filesystem with ZF or Z2 entry MUST apply the tests [D1] to [D3]
@@ -643,6 +756,7 @@ programs. Nothing of it was tested with a mounted filesystem.
   Algorithm 1 with @hdr_crc: read correctly. The check value is ignored.
   Algorithm 4 "ZD" and algorithm 6 "LP": warning "Invalid ZF entry" when
     the ISO filesystem gets loaded. The file is presented as recorded.
+    (Algorithms 2, 3, 5, and 7 were not tried, except "XZ" below.)
   A file with zisofs2 header and @alg_id 6 on hard disk makes xorriso
     option -zisofs by_magic=v2 fail when it creates an ISO filesystem.
 
@@ -703,6 +817,30 @@ This section is informative.
 - A block of algorithm 6 with 32 KiB of original length and dictionary size
   32 KiB begins with (4C)(5A)(49)(50)(01)(0F).
 
+- Blocks of 100 bytes (41) ("A"), block size 32 KiB. Complete blocks of
+  each algorithm, as produced by the programs named in **ALGORITHMS**:
+
+  Algorithm 2, XZ, 64 bytes:
+    FD 37 7A 58 5A 00 00 01 69 22 DE 36 02 00 21 01
+    06 00 00 00 EB 78 FC F3 E0 00 63 00 06 5D 00 20
+    EE 9E 00 00 00 00 00 00 8D BC 97 95 00 01 1E 64
+    B5 2F 18 BE 90 42 99 0D 01 00 00 00 00 01 59 5A
+
+  Algorithm 3, LZ4, 15 bytes:
+    1F 41 01 00 4B 50 41 41 41 41 41 8D BC 97 95
+
+  Algorithm 5, Bzip2, 39 bytes:
+    42 5A 68 31 31 41 59 26 53 59 22 4C 6D 81 00 00
+    00 05 00 20 00 40 00 20 00 21 00 82 83 17 72 45
+    38 50 90 22 4C 6D 81
+
+  Algorithm 7, LZO, 13 bytes:
+    12 41 20 42 00 00 11 00 00 8D BC 97 95
+
+  The LZ4 block of algorithm 3 is a literal "A", a match of offset 1 and
+  length 94, and the five literals "AAAAA" which the end rules demand. The
+  last 4 bytes of both units are the CRC-32 95 97 BC 8D of the 100 bytes.
+
 
                                 **CHANGES**
 
@@ -737,15 +875,17 @@ state as rule what all known zisofs2 files fulfill anyway:
     The old text did not tell what a reader shall do with unexpected data.
   - The maximum size was 2^64 - 1. Now it is 2^63 - 1.
   - The algorithms 2, 3, and 5 had numbers but no description of their
-    compressed data. Now they are marked as not specified.
+    compressed data. Now they are described.
   - This text no longer claims to reflect the Linux kernel, which does not
     read zisofs2, and mkzftree2 of zisofs2-tools, a proof of concept.
 
 Additions. They are new with this revision:
 
   - @hdr_crc in the four bytes which were padding. Section Header Check.
-  - Algorithm 4, Zstandard, is specified.
-  - Algorithm 6, lzip, is new.
+  - Algorithm 2 (XZ), 3 (LZ4), and 4 (Zstandard) are specified and
+    required, as are the new algorithm 7 (LZO) and algorithm 1 (zlib).
+  - Algorithm 5 (Bzip2) is specified and optional.
+  - Algorithm 6, lzip, is new and optional.
   - Rules for new algorithms and for their @alg_char.
   - The Reserved Area after *eob*.
   - Sections **LIMITS**, **COMPATIBILITY**, and **EXAMPLES**.
@@ -772,6 +912,19 @@ zlib:
 
 lzip manual, chapters "File format" and "Stream format"
   https://www.nongnu.org/lzip/manual/lzip_manual.html
+
+The .xz File Format
+  https://tukaani.org/xz/xz-file-format.txt
+
+LZ4 Block Format
+  https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+
+LZO1X stream format
+  Documentation/staging/lzo.rst in the Linux kernel sources
+  https://www.oberhumer.com/opensource/lzo/
+
+bzip2 and libbzip2
+  https://sourceware.org/bzip2/
 
 ECMA-119 aka ISO 9660
   https://ecma-international.org/publications-and-standards/standards/ecma-119/
